@@ -1,0 +1,2 @@
+# pyright: standard
+"""Pipeline executors."""

@@ -1,0 +1,199 @@
+# pyright: standard
+"""Core immutable data models.
+
+Every data structure crossing module boundaries is frozen to enforce clear
+contracts and prevent implicit mutation.
+"""
+
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+from typing import Self
+
+type JSON = (
+    dict[str, JSON]
+    | list[JSON]
+    | str
+    | int
+    | float
+    | bool
+    | None
+)
+
+
+class PipelineKind(StrEnum):
+    SIMPLE = "simple"
+    DAG = "dag"
+    STREAM = "stream"
+
+
+class StepStatus(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    CACHED = "cached"
+    FAILED = "failed"
+    TIMED_OUT = "timed_out"
+    SKIPPED = "skipped"
+
+
+class RunStatus(StrEnum):
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+class Event(StrEnum):
+    RUN_STARTED = "run_started"
+    STEP_STARTED = "step_started"
+    STEP_RETRY = "step_retry"
+    STEP_CACHED = "step_cached"
+    STEP_FINISHED = "step_finished"
+    STEP_SKIPPED = "step_skipped"
+    RUN_FINISHED = "run_finished"
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactRef:
+    step: str
+    output: str
+
+    @classmethod
+    def from_str(cls, raw: str) -> Self:
+        """Parse an artifact reference in `<step>.<output>` format.
+
+        >>> ArtifactRef.from_str("01_prepare.dataset")
+        ArtifactRef(step='01_prepare', output='dataset')
+        """
+        step, sep, output = raw.partition(".")
+        if not sep or not step or not output:
+            raise ValueError(
+                f"Artifact reference must use '<step>.<output>' format, got: {raw!r}"
+            )
+        return cls(step=step, output=output)
+
+    def __str__(self) -> str:
+        return f"{self.step}.{self.output}"
+
+
+@dataclass(frozen=True, slots=True)
+class StepSpec:
+    name: str
+    root: Path
+    entry: Path
+    needs: tuple[str, ...] = ()
+    outputs: tuple[str, ...] = ()
+    inputs: frozendict[str, ArtifactRef] = frozendict()
+    env: frozendict[str, str] = frozendict()
+    timeout: float | None = None
+    retries: int = 0
+
+    def to_json(self) -> dict[str, JSON]:
+        return {
+            "name": self.name,
+            "root": str(self.root),
+            "entry": str(self.entry),
+            "needs": [*self.needs],
+            "outputs": [*self.outputs],
+            "inputs": {k: str(v) for k, v in self.inputs.items()},
+            "env": dict(self.env),
+            "timeout": self.timeout,
+            "retries": self.retries,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineSpec:
+    kind: PipelineKind
+    name: str
+    root: Path
+    steps: tuple[StepSpec, ...]
+    env: frozendict[str, str] = frozendict()
+    max_workers: int = 4
+    fail_fast: bool = True
+    config_path: Path | None = None
+
+    @property
+    def id(self) -> str:
+        return f"{self.kind}@{self.name}"
+
+    @property
+    def step_map(self) -> frozendict[str, StepSpec]:
+        return frozendict({s.name: s for s in self.steps})  # pyright: ignore[reportCallIssue]
+
+    def to_json(self) -> dict[str, JSON]:
+        return {
+            "id": self.id,
+            "kind": str(self.kind),
+            "name": self.name,
+            "root": str(self.root),
+            "config_path": str(self.config_path) if self.config_path else None,
+            "max_workers": self.max_workers,
+            "fail_fast": self.fail_fast,
+            "env": dict(self.env),
+            "steps": [s.to_json() for s in self.steps],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class StepResult:
+    name: str
+    status: StepStatus
+    exit_code: int | None
+    attempts: int
+    duration: float
+    stdout_file: Path
+    stderr_file: Path
+
+    def to_json(self) -> dict[str, JSON]:
+        return {
+            "name": self.name,
+            "status": str(self.status),
+            "exit_code": self.exit_code,
+            "attempts": self.attempts,
+            "duration": round(self.duration, 4),
+            "stdout_file": str(self.stdout_file),
+            "stderr_file": str(self.stderr_file),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RunResult:
+    run_id: str
+    pipeline_id: str
+    status: RunStatus
+    run_dir: Path
+    duration: float
+    steps: tuple[StepResult, ...]
+
+    def to_json(self) -> dict[str, JSON]:
+        return {
+            "run_id": self.run_id,
+            "pipeline_id": self.pipeline_id,
+            "status": str(self.status),
+            "run_dir": str(self.run_dir),
+            "duration": round(self.duration, 4),
+            "steps": [s.to_json() for s in self.steps],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RunSummary:
+    run_id: str
+    pipeline_id: str
+    status: RunStatus
+    started_at: str | None
+    finished_at: str | None
+    duration: float | None
+    run_dir: Path
+
+    def to_json(self) -> dict[str, JSON]:
+        return {
+            "run_id": self.run_id,
+            "pipeline_id": self.pipeline_id,
+            "status": str(self.status),
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "duration": self.duration,
+            "run_dir": str(self.run_dir),
+        }
