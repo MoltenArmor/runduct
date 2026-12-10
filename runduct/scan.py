@@ -1,5 +1,5 @@
 # pyright: standard
-"""Pipeline directory discovery, configuration loading, and topology validation.
+"""Pipeline directory scanning, configuration loading, and topology validation.
 
 Conventions:
 - Pipeline directories follow `<type>@<name>` (parsed via `.partition("@")`).
@@ -94,13 +94,9 @@ def load_yaml(path: Path) -> PipelineYamlConf:
     return cast(PipelineYamlConf, cast(object, raw))
 
 
-def discover_steps(root: Path) -> tuple[tuple[str, Path, Path], ...]:
+def scan_steps(root: Path) -> tuple[tuple[str, Path, Path], ...]:
     dirs = sorted(
-        (
-            p
-            for p in root.iterdir()
-            if p.is_dir() and not p.name.startswith((".", "_"))
-        ),
+        (p for p in root.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))),
         key=lambda p: p.name,
     )
     if not dirs:
@@ -118,17 +114,17 @@ def discover_steps(root: Path) -> tuple[tuple[str, Path, Path], ...]:
 
 def _build_steps(
     kind: PipelineKind,
-    discovered: tuple[tuple[str, Path, Path], ...],
+    scanned: tuple[tuple[str, Path, Path], ...],
     conf: PipelineYamlConf,
 ) -> tuple[StepSpec, ...]:
     if (raw_steps := conf.get("steps")) is None:
-        last = len(discovered) - 1
+        last = len(scanned) - 1
         return tuple(
             StepSpec(
                 name=name,
                 root=step_dir,
                 entry=entry,
-                needs=(discovered[idx - 1][0],) if idx > 0 else (),
+                needs=(scanned[idx - 1][0],) if idx > 0 else (),
                 outputs=(
                     ("default",)
                     if kind is PipelineKind.DAG
@@ -137,16 +133,16 @@ def _build_steps(
                 ),
                 inputs=(
                     frozendict(
-                        {"default": ArtifactRef(discovered[idx - 1][0], "default")}  # pyright: ignore[reportCallIssue]
+                        {"default": ArtifactRef(scanned[idx - 1][0], "default")}  # pyright: ignore[reportCallIssue]
                     )
                     if kind in (PipelineKind.DAG, PipelineKind.STREAM) and idx > 0
                     else frozendict()
                 ),
             )
-            for idx, (name, step_dir, entry) in enumerate(discovered)
+            for idx, (name, step_dir, entry) in enumerate(scanned)
         )
 
-    known = frozenset(name for name, _, _ in discovered)
+    known = frozenset(name for name, _, _ in scanned)
     if unknown := set(raw_steps) - known:
         raise ValueError(f"pipeline.yaml references unknown steps: {sorted(unknown)}")
 
@@ -156,7 +152,7 @@ def _build_steps(
             _assert_port(name, "output", str(out))
             for out in ((raw_steps.get(name) or {}).get("outputs") or ())
         )
-        for name, _, _ in discovered
+        for name, _, _ in scanned
     }
     consumed_streams: set[ArtifactRef] = set()
 
@@ -227,7 +223,7 @@ def _build_steps(
             retries=retries,
         )
 
-    steps = tuple(build_step(*item) for item in discovered)
+    steps = tuple(build_step(*item) for item in scanned)
     if kind is PipelineKind.STREAM:
         declared = {
             ArtifactRef(name, out)
@@ -241,18 +237,28 @@ def _build_steps(
     return steps
 
 
-def discover_pipeline(root: Path) -> PipelineSpec:
+def scan_pipeline(root: Path) -> PipelineSpec:
     if not (resolved := root.expanduser().resolve()).is_dir():
         raise FileNotFoundError(f"Pipeline directory not found: {resolved}")
 
     kind, name = parse_pipeline(resolved.name)
-    cfg_path = p if (p := resolved / "pipeline.yaml").is_file() else None
-    conf = load_yaml(cfg_path) if cfg_path else PipelineYamlConf()
+    match [
+        p for n in ("pipeline.yaml", "pipeline.yml") if (p := resolved / n).is_file()
+    ]:
+        case []:
+            cfg = None
+        case [cfg]:
+            pass
+        case both:
+            raise ValueError(
+                f"Multiple pipeline configs found: {', '.join(map(str, both))}"
+            )
+    conf = load_yaml(cfg) if cfg else PipelineYamlConf()
 
     if (max_workers := int(conf.get("max_workers", 4))) < 1:
         raise ValueError(f"max_workers must be >= 1, got: {max_workers}")
 
-    steps = _build_steps(kind, discover_steps(resolved), conf)
+    steps = _build_steps(kind, scan_steps(resolved), conf)
     graphlib.TopologicalSorter({s.name: s.needs for s in steps}).prepare()
 
     return PipelineSpec(
@@ -263,16 +269,16 @@ def discover_pipeline(root: Path) -> PipelineSpec:
         env=_freeze_env(conf.get("env")),
         max_workers=max_workers,
         fail_fast=bool(conf.get("fail_fast", True)),
-        config_path=cfg_path,
+        config_path=cfg,
     )
 
 
-def discover_pipelines(root: Path) -> tuple[PipelineSpec, ...]:
+def scan_pipelines(root: Path) -> tuple[PipelineSpec, ...]:
     if not (resolved := root.expanduser().resolve()).is_dir():
         raise FileNotFoundError(f"Search directory not found: {resolved}")
 
     return tuple(
-        discover_pipeline(p)
+        scan_pipeline(p)
         for p in sorted(
             (p for p in resolved.iterdir() if p.is_dir() and is_pipeline(p.name)),
             key=lambda p: p.name,

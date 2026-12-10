@@ -13,15 +13,15 @@ import json
 import sys
 from pathlib import Path
 
-from runduct.discover import (
-    discover_pipeline,
-    discover_pipelines,
-    parse_pipeline,
-)
 from runduct.executors.dag import run_dag
 from runduct.executors.simple import run_simple
 from runduct.executors.stream import run_stream
 from runduct.models import JSON, PipelineKind, PipelineSpec, RunStatus, RunSummary
+from runduct.scan import (
+    parse_pipeline,
+    scan_pipeline,
+    scan_pipelines,
+)
 from runduct.state import load_runs, resolve_state_root
 
 
@@ -78,7 +78,7 @@ def main() -> None:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    s = sub.add_parser("list", help="Discover and list pipelines under a directory")
+    s = sub.add_parser("list", help="Scan and list pipelines under a directory")
     s.add_argument("root", nargs="?", default=".", help="Directory to scan (default: .)")
     s.add_argument("--json", action="store_true", help="Output JSON")
 
@@ -108,21 +108,21 @@ def main() -> None:
 
     match args.command:
         case "list":
-            specs = discover_pipelines(Path(args.root))
+            specs = scan_pipelines(Path(args.root))
             if args.json:
                 _emit([s.to_json() for s in specs])
             else:
                 print(_format_pipelines(specs))
 
         case "inspect":
-            spec = discover_pipeline(Path(args.pipeline_dir))
+            spec = scan_pipeline(Path(args.pipeline_dir))
             if args.json:
                 _emit(spec.to_json())
             else:
                 print(_format_pipeline(spec))
 
         case "run":
-            spec = discover_pipeline(Path(args.pipeline_dir))
+            spec = scan_pipeline(Path(args.pipeline_dir))
             match spec.kind:
                 case PipelineKind.SIMPLE:
                     if args.resume is not None:
