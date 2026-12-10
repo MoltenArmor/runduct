@@ -1,0 +1,4 @@
+#!/usr/bin/env python3
+import os
+
+print(f"[{os.environ['RUNDUCT_STEP']}] all preflight checks passed on {os.environ['CLUSTER_TAG']}")

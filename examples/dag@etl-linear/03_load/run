@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cat "${RUNDUCT_IN}/upper.txt"
+cp "${RUNDUCT_IN}/upper.txt" "${RUNDUCT_OUT}/final.txt"

@@ -1,0 +1,15 @@
+steps:
+  01_split:
+    outputs: [err, ok]
+  02_errors:
+    inputs:
+      src: 01_split.err
+    outputs: [res]
+  02_ok:
+    inputs:
+      src: 01_split.ok
+    outputs: [res]
+  03_merge:
+    inputs:
+      err: 02_errors.res
+      ok: 02_ok.res

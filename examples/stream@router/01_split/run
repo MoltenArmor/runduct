@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+import os
+
+with (
+    open(os.environ["RUNDUCT_PIPE_OUT_ERR"], "w", encoding="utf-8") as err_fp,
+    open(os.environ["RUNDUCT_PIPE_OUT_OK"], "w", encoding="utf-8") as ok_fp,
+):
+    for line in ("OK a", "ERR b", "OK c", "ERR d", "OK e"):
+        target = err_fp if line.startswith("ERR") else ok_fp
+        target.write(line + "\n")
+        target.flush()

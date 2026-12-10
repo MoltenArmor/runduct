@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""Streaming classifier: tags each JSONL record and flushes immediately downstream."""
+
+import json
+import os
+import signal
+import sys
+
+signal.signal(signal.SIGTERM, lambda *_: None)
+threshold = float(os.getenv("LOAD_THRESHOLD") or "4.0")
+
+for line in sys.stdin:
+    if not (raw := line.strip()):
+        continue
+    record = json.loads(raw)
+    record["level"] = "WARN" if record["load1"] >= threshold else "OK"
+    try:
+        sys.stdout.write(json.dumps(record) + "\n")
+        sys.stdout.flush()
+    except BrokenPipeError:
+        break

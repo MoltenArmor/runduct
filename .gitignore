@@ -25,5 +25,4 @@ htmlcov/
 .vscode/
 
 # Temporarily excluded
-examples/
 tests/

@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+
+Path(os.environ["RUNDUCT_OUT_TRAIN"]).joinpath("samples.json").write_text(
+    json.dumps([1, 2, 3, 4, 5]), encoding="utf-8"
+)
+Path(os.environ["RUNDUCT_OUT_VAL"]).joinpath("samples.json").write_text(
+    json.dumps([10, 20]), encoding="utf-8"
+)
+print("split train=5 val=2")

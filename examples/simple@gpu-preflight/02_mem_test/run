@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+sleep 0.1
+echo "[${RUNDUCT_STEP}] hbm mem test ok on cluster=${CLUSTER_TAG}"

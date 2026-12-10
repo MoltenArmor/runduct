@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+tr 'a-z' 'A-Z' < "${RUNDUCT_IN}/raw.txt" > "${RUNDUCT_OUT}/upper.txt"
+echo "transformed -> ${RUNDUCT_OUT}/upper.txt"

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+echo "INFO boot ok"
+echo "ERROR disk full on /dev/nvme0"
+echo "INFO gpu0 temperature=42C"
+echo "ERROR nccl timeout rank=3"
+echo "WARN memory high"

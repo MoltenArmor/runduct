@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+printf "apple\nbanana\ncherry\n" > "${RUNDUCT_OUT}/raw.txt"
+echo "extracted 3 lines -> ${RUNDUCT_OUT}/raw.txt"

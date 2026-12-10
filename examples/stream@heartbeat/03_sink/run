@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""Streaming sink: writes formatted records live and prints total count on EOF."""
+
+import json
+import signal
+import sys
+
+signal.signal(signal.SIGTERM, lambda *_: None)
+
+count = 0
+for line in sys.stdin:
+    if not (raw := line.strip()):
+        continue
+    ev = json.loads(raw)
+    count += 1
+    print(
+        f"[{ev['ts']}] #{ev['seq']} {ev['level']:<4} load1={ev['load1']}",
+        flush=True,
+    )
+
+print(f"processed={count}", flush=True)

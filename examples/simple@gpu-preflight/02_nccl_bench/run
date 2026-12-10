@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+sleep 0.1
+echo "[${RUNDUCT_STEP}] nccl ring ok (NCCL_DEBUG=${NCCL_DEBUG})"

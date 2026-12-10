@@ -1,0 +1,18 @@
+max_workers: 4
+steps:
+  01_split:
+    outputs: [train, val]
+  02_train:
+    inputs:
+      dataset: 01_split.train
+    outputs: [weights]
+  02_baseline:
+    inputs:
+      valset: 01_split.val
+    outputs: [metrics]
+  03_eval:
+    inputs:
+      valset: 01_split.val
+      weights: 02_train.weights
+      base: 02_baseline.metrics
+    outputs: [report]

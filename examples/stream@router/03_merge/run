@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+import os
+
+with open(os.environ["RUNDUCT_PIPE_IN_ERR"], encoding="utf-8") as fp:
+    errs = fp.read().strip()
+with open(os.environ["RUNDUCT_PIPE_IN_OK"], encoding="utf-8") as fp:
+    oks = fp.read().strip()
+
+print(f"errors={errs} ok={oks}")

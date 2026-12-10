@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+set -euo pipefail
+wc -l < "${RUNDUCT_PIPE_IN_SRC}" | tr -d ' ' > "${RUNDUCT_PIPE_OUT_RES}"

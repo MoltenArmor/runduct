@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+set -euo pipefail
+echo "[${RUNDUCT_STEP}] checking environment for ${RUNDUCT_PIPELINE} (run=${RUNDUCT_RUN_ID})"
