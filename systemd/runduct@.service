@@ -16,11 +16,11 @@
 
 [Unit]
 Description=runduct pipeline (%i)
-ConditionPathIsDirectory=/srv/runduct/%i
+ConditionPathIsDirectory=/path-to/pipelines/%i
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/runduct run /srv/runduct/%i
+ExecStart=/path-to/runduct run /path-to/pipelines/%i
 Environment=RUNDUCT_STATE=%S/runduct/%i
 
 # Per-pipeline ephemeral identity & isolated persistent state (supports --resume)

@@ -106,9 +106,9 @@ Each instance runs with `DynamicUser=yes`, `StateDirectory=runduct/%i`, `UMask=0
 
 ```bash
 sudo cp systemd/runduct@.service systemd/runduct-stream@.service /etc/systemd/system/
+# Edit /path-to/runduct and /path-to/pipelines in the installed templates
 sudo systemctl daemon-reload
 
-# Place pipelines under /srv/runduct/<type>@<name>
 sudo systemctl start runduct@dag@gpu-train.service
 sudo systemctl enable --now runduct-stream@stream@heartbeat.service
 ```

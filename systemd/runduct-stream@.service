@@ -11,11 +11,11 @@
 [Unit]
 Description=runduct stream pipeline (%i)
 After=network-online.target
-ConditionPathIsDirectory=/srv/runduct/%i
+ConditionPathIsDirectory=/path-to/pipelines/%i
 
 [Service]
 Type=exec
-ExecStart=/usr/local/bin/runduct run /srv/runduct/%i
+ExecStart=/path-to/runduct run /path-to/pipelines/%i
 Environment=RUNDUCT_STATE=%S/runduct/%i
 Restart=on-failure
 RestartSec=5s
