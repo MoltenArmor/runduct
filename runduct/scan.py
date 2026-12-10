@@ -249,9 +249,9 @@ def scan_pipeline(root: Path) -> PipelineSpec:
             cfg = None
         case [cfg]:
             pass
-        case both:
+        case err:
             raise ValueError(
-                f"Multiple pipeline configs found: {', '.join(map(str, both))}"
+                f"Multiple pipeline configs found: {', '.join(map(str, err))}"
             )
     conf = load_yaml(cfg) if cfg else PipelineYamlConf()
 
