@@ -24,6 +24,20 @@ from runduct.models import (
 )
 from runduct.state import RunLayout
 
+BASE_ENV_KEYS = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TMPDIR",
+        "TZ",
+        "TERM",
+    }
+)
 OK_STATUSES = frozenset({StepStatus.SUCCEEDED, StepStatus.CACHED})
 
 
@@ -105,14 +119,14 @@ def killpg(proc: subprocess.Popen[bytes]) -> None:
         return
     try:
         os.killpg(proc.pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
+    except ProcessLookupError, PermissionError:
         return
     try:
         proc.wait(timeout=3.0)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
+        except ProcessLookupError, PermissionError:
             pass
         proc.wait()
 
@@ -124,10 +138,16 @@ def generate_step_env(
     *,
     extra_env: frozendict[str, str] = frozendict(),
 ) -> dict[str, str]:
+    env = {k: v for k in BASE_ENV_KEYS if (v := os.getenv(k)) is not None}
+    for item in (*spec.env, *step.env):
+        match item:
+            case str(key):
+                if (val := os.getenv(key)) is not None:
+                    env[key] = val
+            case (key, val):
+                env[key] = val
     return {
-        **os.environ,
-        **spec.env,
-        **step.env,
+        **env,
         **extra_env,
         "RUNDUCT_PIPELINE": spec.id,
         "RUNDUCT_RUN_ID": layout.run_id,

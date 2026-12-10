@@ -18,14 +18,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TypedDict, cast
 
-from runduct.models import ArtifactRef, PipelineKind, PipelineSpec, StepSpec
+from runduct.models import ArtifactRef, EnvItem, PipelineKind, PipelineSpec, StepSpec
 
 
 class StepYamlConf(TypedDict, total=False):
     needs: list[str]
     outputs: list[str]
     inputs: dict[str, str]
-    env: dict[str, object]
+    env: list[str | dict[str, object]]
     timeout: int | float
     retries: int
 
@@ -33,7 +33,7 @@ class StepYamlConf(TypedDict, total=False):
 class PipelineYamlConf(TypedDict, total=False):
     max_workers: int
     fail_fast: bool
-    env: dict[str, object]
+    env: list[str | dict[str, object]]
     steps: dict[str, StepYamlConf | None]
 
 
@@ -56,10 +56,25 @@ def is_pipeline(dir_name: str) -> bool:
     return bool(sep and name and raw_kind in PipelineKind)
 
 
-def _freeze_env(raw: Mapping[str, object] | None) -> frozendict[str, str]:
+def _freeze_env(raw: object) -> tuple[EnvItem, ...]:
     if raw is None:
-        return frozendict()
-    return frozendict({str(k): str(v) for k, v in raw.items()})  # pyright: ignore[reportCallIssue]
+        return ()
+    if not isinstance(raw, list):
+        raise TypeError(
+            f"env must be a list of variable names or mappings, got: {type(raw).__name__}"
+        )
+    items: list[EnvItem] = []
+    for entry in raw:
+        match entry:
+            case str(key) if key:
+                items.append(key)
+            case Mapping() as mapping:
+                items.extend((str(k), str(v)) for k, v in mapping.items())
+            case _:
+                raise TypeError(
+                    f"Invalid env entry (expected non-empty str or mapping): {entry!r}"
+                )
+    return tuple(items)
 
 
 def _assert_port(step: str, role: str, name: str) -> str:

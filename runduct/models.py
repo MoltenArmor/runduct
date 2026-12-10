@@ -19,6 +19,11 @@ type JSON = (
     | bool
     | None
 )
+type EnvItem = str | tuple[str, str]
+
+
+def _format_env(items: tuple[EnvItem, ...]) -> list[JSON]:
+    return [item if isinstance(item, str) else {item[0]: item[1]} for item in items]
 
 
 class PipelineKind(StrEnum):
@@ -84,7 +89,7 @@ class StepSpec:
     needs: tuple[str, ...] = ()
     outputs: tuple[str, ...] = ()
     inputs: frozendict[str, ArtifactRef] = frozendict()
-    env: frozendict[str, str] = frozendict()
+    env: tuple[EnvItem, ...] = ()
     timeout: float | None = None
     retries: int = 0
 
@@ -96,7 +101,7 @@ class StepSpec:
             "needs": [*self.needs],
             "outputs": [*self.outputs],
             "inputs": {k: str(v) for k, v in self.inputs.items()},
-            "env": dict(self.env),
+            "env": _format_env(self.env),
             "timeout": self.timeout,
             "retries": self.retries,
         }
@@ -108,7 +113,7 @@ class PipelineSpec:
     name: str
     root: Path
     steps: tuple[StepSpec, ...]
-    env: frozendict[str, str] = frozendict()
+    env: tuple[EnvItem, ...] = ()
     max_workers: int = 4
     fail_fast: bool = True
     config_path: Path | None = None
@@ -130,7 +135,7 @@ class PipelineSpec:
             "config_path": str(self.config_path) if self.config_path else None,
             "max_workers": self.max_workers,
             "fail_fast": self.fail_fast,
-            "env": dict(self.env),
+            "env": _format_env(self.env),
             "steps": [s.to_json() for s in self.steps],
         }
 

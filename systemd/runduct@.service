@@ -1,0 +1,55 @@
+# Oneshot systemd template for finite runduct pipelines (simple@* and dag@*).
+#
+# Usage:
+#   cp systemd/runduct@.service /etc/systemd/system/
+#   systemctl daemon-reload
+#   systemctl start runduct@dag@gpu-train.service
+#
+# Customize binary path, extra writable paths, devices, network, or secrets via drop-ins:
+#   systemctl edit runduct@dag@gpu-train.service
+#
+# Example drop-in:
+#   [Service]
+#   EnvironmentFile=/etc/runduct/secrets/gpu-train.env
+#   ReadWritePaths=/data/exports
+#   PrivateNetwork=yes
+
+[Unit]
+Description=runduct pipeline (%i)
+ConditionPathIsDirectory=/srv/runduct/%i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/runduct run /srv/runduct/%i
+Environment=RUNDUCT_STATE=%S/runduct/%i
+
+# Per-pipeline ephemeral identity & isolated persistent state (supports --resume)
+DynamicUser=yes
+StateDirectory=runduct/%i
+StateDirectoryMode=0700
+UMask=0077
+
+# Graceful stop to main process first, then SIGKILL entire cgroup (no orphan leaks)
+KillMode=mixed
+TimeoutStopSec=15s
+
+# Kernel-enforced filesystem, privilege, address-family & syscall boundaries
+# (DynamicUser=yes already implies ProtectSystem=strict, PrivateTmp=yes,
+#  NoNewPrivileges=yes, RestrictSUIDSGID=yes, RemoveIPC=yes, and PrivateMounts=yes)
+ProtectHome=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources

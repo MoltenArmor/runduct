@@ -40,12 +40,16 @@ Optional `pipeline.yaml`:
 ```yaml
 max_workers: 4           # simple/dag only (default: 4)
 fail_fast: true          # default: true
-env:
-  KEY: value
+env:                     # Applied in order: str forwards from host, mapping sets value
+  - LOG_LEVEL: info
+  - LOG_LEVEL            # Override from host if present (value not persisted)
 
 steps:
   01_split:
     outputs: [left, right]
+    env:
+      - API_TOKEN
+      - MODE: fast
     timeout: 60
     retries: 1           # simple/dag only
   02_left:
@@ -59,6 +63,8 @@ steps:
 - `simple` forbids `inputs`/`outputs`; `stream` forbids `needs`, `retries > 0`, unconsumed outputs, and fan-out on the same port.
 
 ## Environment
+
+Steps inherit only a minimal host baseline (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `TZ`, `TERM`). Pipeline and step `env` lists are evaluated in order (`str` forwards from host without persisting its value; `{KEY: value}` sets a literal value), followed by `RUNDUCT_*`.
 
 All steps receive `RUNDUCT_PIPELINE`, `RUNDUCT_RUN_ID`, `RUNDUCT_STEP`, `RUNDUCT_RUN_DIR`. Port names are uppercased with `-` -> `_`:
 
@@ -88,3 +94,24 @@ Root precedence: `$RUNDUCT_STATE` > `/var/lib/runduct` (root) > `$XDG_STATE_HOME
 ├── artifacts/           # dag: <step>/<output>/ (symlinks on --resume)
 └── pipes/               # stream: <step>.<output> FIFOs
 ```
+
+## Isolation (systemd)
+
+`runduct` does not implement an in-process sandbox. On Linux, delegate identity, filesystem, and cgroup boundaries to systemd using the provided templates in `systemd/`:
+
+- `systemd/runduct@.service` — oneshot template for `simple@*` and `dag@*` pipelines
+- `systemd/runduct-stream@.service` — long-running template for unbounded `stream@*` pipelines
+
+Each instance runs with `DynamicUser=yes`, `StateDirectory=runduct/%i`, `UMask=0077`, `ProtectHome=yes`, `KillMode=mixed`, and kernel filesystem/capability/syscall hardening:
+
+```bash
+sudo cp systemd/runduct@.service systemd/runduct-stream@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+
+# Place pipelines under /srv/runduct/<type>@<name>
+sudo systemctl start runduct@dag@gpu-train.service
+sudo systemctl enable --now runduct-stream@stream@heartbeat.service
+```
+
+Inject secrets or extra permissions per pipeline via drop-ins (`systemctl edit <unit>`) using `EnvironmentFile=` / `LoadCredential=`, `ReadWritePaths=`, or `PrivateNetwork=yes`.
+
