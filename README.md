@@ -53,7 +53,7 @@ steps:
     timeout: 60
     retries: 1           # simple/dag only
   02_left:
-    inputs: { src: 01_split.left }    # <step>.<output>
+    inputs: { src: 01_split.left }    # {<port>: <step>.<output>}
     outputs: [res]
   03_merge:
     inputs: { a: 02_left.res, b: 01_split.right }
