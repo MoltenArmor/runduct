@@ -14,7 +14,7 @@ from runduct_web.components import (
     JournalPollResult,
     Page,
     PipelineDetail,
-    StatusPanel,
+    StatusUpdate,
     StepLogsPanel,
     UnitList,
 )
@@ -71,6 +71,34 @@ def _not_found(detail: str) -> LudicResponse:
     return LudicResponse(
         MessageDanger(Title("Not found"), detail),
         status_code=404,
+    )
+
+
+def _build_status_update(
+    cfg: WebConfig,
+    pipelines: tuple[PipelineView, ...],
+    pipeline: PipelineView,
+    *,
+    action_error: str | None = None,
+    force_poll: bool = False,
+    wake_journal: bool = False,
+) -> StatusUpdate:
+    state = fetch_unit_state(pipeline.unit)
+    runs = fetch_runs(cfg, pipeline.id)
+    selected_run = runs[0] if runs else None
+    statuses = load_step_statuses(selected_run.run_dir) if selected_run else {}
+    unit_to_state = fetch_unit_states(tuple(p.unit for p in pipelines))
+    return StatusUpdate(
+        pipeline=pipeline,
+        state=state,
+        runs=runs,
+        selected_run=selected_run,
+        step_statuses=statuses,
+        pipelines=pipelines,
+        unit_to_state=unit_to_state,
+        action_error=action_error,
+        force_poll=force_poll,
+        wake_journal=wake_journal,
     )
 
 
@@ -165,6 +193,11 @@ def create_app(cfg: WebConfig) -> LudicApp:
             selected_run=selected_run,
             step_statuses=statuses,
             step_logs=step_logs,
+            step_logs_live=(
+                state.is_busy
+                and step_logs is not None
+                and step_logs.status == "running"
+            ),
             journal=journal,
         )
         if _is_fragment_request(request):
@@ -182,18 +215,18 @@ def create_app(cfg: WebConfig) -> LudicApp:
         )
 
     @app.get("/pipelines/{pipeline_id}/status")
-    def pipeline_status(pipeline_id: str) -> StatusPanel | LudicResponse:
-        _, pipeline = _lookup_pipeline(cfg, pipeline_id)
+    def pipeline_status(pipeline_id: str) -> StatusUpdate | LudicResponse:
+        pipelines, pipeline = _lookup_pipeline(cfg, pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
-        return StatusPanel(pipeline=pipeline, state=fetch_unit_state(pipeline.unit))
+        return _build_status_update(cfg, pipelines, pipeline)
 
     @app.post("/pipelines/{pipeline_id}/{action}")
     def pipeline_action(
         pipeline_id: str,
         action: str,
-    ) -> StatusPanel | LudicResponse:
-        _, pipeline = _lookup_pipeline(cfg, pipeline_id)
+    ) -> StatusUpdate | LudicResponse:
+        pipelines, pipeline = _lookup_pipeline(cfg, pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
         try:
@@ -209,10 +242,13 @@ def create_app(cfg: WebConfig) -> LudicApp:
             run_unit_action(pipeline.unit, unit_action)
         except RuntimeError as exc:
             error = str(exc)
-        return StatusPanel(
-            pipeline=pipeline,
-            state=fetch_unit_state(pipeline.unit),
+        return _build_status_update(
+            cfg,
+            pipelines,
+            pipeline,
             action_error=error,
+            force_poll=(error is None),
+            wake_journal=(error is None),
         )
 
     @app.get("/pipelines/{pipeline_id}/steps/{step}/logs")
@@ -238,9 +274,14 @@ def create_app(cfg: WebConfig) -> LudicApp:
             )
             return StepLogsPanel(pipeline_id=pipeline.id, message=msg)
 
+        state = fetch_unit_state(pipeline.unit)
         statuses = load_step_statuses(selected_run.run_dir)
         logs = read_step_logs(selected_run.run_dir, step, statuses.get(step))
-        return StepLogsPanel(pipeline_id=pipeline.id, step_logs=logs)
+        return StepLogsPanel(
+            pipeline_id=pipeline.id,
+            step_logs=logs,
+            is_live=(state.is_busy and logs.status == "running"),
+        )
 
     @app.get("/pipelines/{pipeline_id}/logs")
     def pipeline_logs(

@@ -29,7 +29,7 @@ from ludic.catalog.messages import (
 from ludic.catalog.navigation import Navigation, NavItem
 from ludic.catalog.pages import Body, Head, HtmlPage
 from ludic.catalog.typography import Code, CodeBlock, Paragraph
-from ludic.components import Component, ComponentStrict
+from ludic.components import Blank, Component, ComponentStrict
 from ludic.html import div, header, main, pre
 from ludic.types import AnyChildren, NoChildren
 
@@ -107,6 +107,7 @@ class UnitListAttrs(Attrs):
     pipelines: tuple[PipelineView, ...]
     unit_to_state: Mapping[str, UnitState]
     active_id: NotRequired[str | None]
+    oob: NotRequired[bool]
 
 
 class UnitList(Component[NoChildren, UnitListAttrs]):
@@ -131,12 +132,22 @@ class UnitList(Component[NoChildren, UnitListAttrs]):
         content: AnyChildren = (
             Navigation(*items) if items else Paragraph("No pipelines found.")
         )
+        inner = Stack(
+            H3("Pipelines"),
+            content,
+            classes=["small"],
+        )
+        if self.attrs.get("oob", False):
+            return Box(
+                inner,
+                id="unit-list",
+                hx_get=units_url,
+                hx_trigger="every 5s",
+                hx_swap="outerHTML",
+                hx_swap_oob="outerHTML",
+            )
         return Box(
-            Stack(
-                H3("Pipelines"),
-                content,
-                classes=["small"],
-            ),
+            inner,
             id="unit-list",
             hx_get=units_url,
             hx_trigger="every 5s",
@@ -148,6 +159,7 @@ class StatusPanelAttrs(Attrs):
     pipeline: PipelineView
     state: UnitState
     action_error: NotRequired[str | None]
+    force_poll: NotRequired[bool]
 
 
 class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
@@ -216,7 +228,7 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
             )
         )
 
-        if state.is_busy:
+        if state.is_busy or self.attrs.get("force_poll", False):
             return Stack(
                 *children,
                 id="pipeline-status",
@@ -288,6 +300,7 @@ class TopologyPanelAttrs(Attrs):
     runs: tuple[RunView, ...]
     selected_run: NotRequired[RunView | None]
     step_statuses: Mapping[str, str]
+    oob: NotRequired[bool]
 
 
 class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
@@ -333,7 +346,14 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                 )
             )
 
-        return Stack(*children, classes=["small"])
+        if self.attrs.get("oob", False):
+            return Stack(
+                *children,
+                id="topology-panel",
+                classes=["small"],
+                hx_swap_oob="outerHTML",
+            )
+        return Stack(*children, id="topology-panel", classes=["small"])
 
 
 class StreamLogBoxAttrs(Attrs):
@@ -357,6 +377,7 @@ class StepLogsPanelAttrs(Attrs):
     pipeline_id: str
     step_logs: NotRequired[StepLogs | None]
     message: NotRequired[str | None]
+    is_live: NotRequired[bool]
 
 
 class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
@@ -376,7 +397,7 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
 
         pid = _url_id(self.attrs["pipeline_id"])
         sname = _url_id(step_logs.step)
-        qs = urlencode({"run_id": step_logs.run_id})
+        logs_url = f"/pipelines/{pid}/steps/{sname}/logs?{urlencode({'run_id': step_logs.run_id})}"
         meta = (
             f"run={step_logs.run_id}  status={step_logs.status}"
             if step_logs.status is not None
@@ -389,7 +410,7 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
                 Button(
                     "Refresh",
                     classes=["small"],
-                    hx_get=f"/pipelines/{pid}/steps/{sname}/logs?{qs}",
+                    hx_get=logs_url,
                     hx_target="#step-logs",
                     hx_swap="outerHTML",
                 ),
@@ -411,6 +432,14 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
                 StreamLogBox(text=step_logs.stderr),
             )
         )
+        if self.attrs.get("is_live", False):
+            return Box(
+                Stack(*children, classes=["small"]),
+                id="step-logs",
+                hx_get=logs_url,
+                hx_trigger="every 2s",
+                hx_swap="outerHTML",
+            )
         return Box(Stack(*children, classes=["small"]), id="step-logs")
 
 
@@ -418,20 +447,35 @@ class JournalPollerAttrs(Attrs):
     pipeline_id: str
     cursor: NotRequired[str | None]
     is_busy: bool
+    oob: NotRequired[bool]
 
 
 class JournalPoller(Component[NoChildren, JournalPollerAttrs]):
     @override
     def render(self) -> div:
+        oob = self.attrs.get("oob", False)
         if not self.attrs["is_busy"]:
-            return div(id="journal-poller")
+            return (
+                div(id="journal-poller", hx_swap_oob="outerHTML")
+                if oob
+                else div(id="journal-poller")
+            )
         pid = _url_id(self.attrs["pipeline_id"])
         cursor = self.attrs.get("cursor")
         params = {"poll": "1", "cursor": cursor} if cursor is not None else {"poll": "1"}
+        url = f"/pipelines/{pid}/logs?{urlencode(params)}"
+        if oob:
+            return div(
+                id="journal-poller",
+                hx_get=url,
+                hx_trigger="every 2s",
+                hx_swap="outerHTML",
+                hx_swap_oob="outerHTML",
+            )
         return div(
             id="journal-poller",
-            hx_get=f"/pipelines/{pid}/logs?{urlencode(params)}",
-            hx_trigger="every 3s",
+            hx_get=url,
+            hx_trigger="every 2s",
             hx_swap="outerHTML",
         )
 
@@ -489,7 +533,7 @@ class JournalPollResultAttrs(Attrs):
 
 class JournalPollResult(Component[NoChildren, JournalPollResultAttrs]):
     @override
-    def render(self) -> JournalPoller | div:
+    def render(self) -> JournalPoller | Blank[AnyChildren]:
         batch = self.attrs["batch"]
         poller = JournalPoller(
             pipeline_id=self.attrs["pipeline_id"],
@@ -499,7 +543,7 @@ class JournalPollResult(Component[NoChildren, JournalPollResultAttrs]):
         if not batch.entries:
             return poller
         if self.attrs["had_cursor"]:
-            return div(
+            return Blank(
                 poller,
                 pre(
                     "\n" + _format_journal_lines(batch),
@@ -507,7 +551,7 @@ class JournalPollResult(Component[NoChildren, JournalPollResultAttrs]):
                     hx_swap_oob="beforeend",
                 ),
             )
-        return div(
+        return Blank(
             poller,
             pre(
                 _format_journal_lines(batch),
@@ -517,6 +561,55 @@ class JournalPollResult(Component[NoChildren, JournalPollResultAttrs]):
         )
 
 
+class StatusUpdateAttrs(Attrs):
+    pipeline: PipelineView
+    state: UnitState
+    runs: tuple[RunView, ...]
+    selected_run: NotRequired[RunView | None]
+    step_statuses: Mapping[str, str]
+    pipelines: tuple[PipelineView, ...]
+    unit_to_state: Mapping[str, UnitState]
+    action_error: NotRequired[str | None]
+    force_poll: NotRequired[bool]
+    wake_journal: NotRequired[bool]
+
+
+class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
+    @override
+    def render(self) -> Blank[AnyChildren]:
+        pipeline = self.attrs["pipeline"]
+        items: list[AnyChildren] = [
+            StatusPanel(
+                pipeline=pipeline,
+                state=self.attrs["state"],
+                action_error=self.attrs.get("action_error"),
+                force_poll=self.attrs.get("force_poll", False),
+            ),
+            TopologyPanel(
+                pipeline=pipeline,
+                runs=self.attrs["runs"],
+                selected_run=self.attrs.get("selected_run"),
+                step_statuses=self.attrs["step_statuses"],
+                oob=True,
+            ),
+            UnitList(
+                pipelines=self.attrs["pipelines"],
+                unit_to_state=self.attrs["unit_to_state"],
+                active_id=pipeline.id,
+                oob=True,
+            ),
+        ]
+        if self.attrs.get("wake_journal", False):
+            items.append(
+                JournalPoller(
+                    pipeline_id=pipeline.id,
+                    is_busy=True,
+                    oob=True,
+                )
+            )
+        return Blank(*items)
+
+
 class PipelineDetailAttrs(Attrs):
     pipeline: PipelineView
     state: UnitState
@@ -524,6 +617,7 @@ class PipelineDetailAttrs(Attrs):
     selected_run: NotRequired[RunView | None]
     step_statuses: Mapping[str, str]
     step_logs: NotRequired[StepLogs | None]
+    step_logs_live: NotRequired[bool]
     journal: JournalBatch
 
 
@@ -544,6 +638,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                 StepLogsPanel(
                     pipeline_id=pipeline.id,
                     step_logs=self.attrs.get("step_logs"),
+                    is_live=self.attrs.get("step_logs_live", False),
                 ),
                 JournalPanel(
                     pipeline_id=pipeline.id,

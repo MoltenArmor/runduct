@@ -115,3 +115,23 @@ sudo systemctl enable --now runduct-stream@stream@heartbeat.service
 
 Inject secrets or extra permissions per pipeline via drop-ins (`systemctl edit <unit>`) using `EnvironmentFile=` / `LoadCredential=`, `ReadWritePaths=`, or `PrivateNetwork=yes`.
 
+Deployment notes:
+- `ProtectSystem=strict` makes `/` read-only while still allowing execution from `/opt` or `/usr/local`; ensure installed binaries, venvs, and pipeline directories are world-readable/executable (`0755`/`0644`) for `DynamicUser=yes`.
+- `ProtectHome=yes` blocks `/home` and `/root` — avoid symlinking `.venv` Python interpreters into `/home` or `/root` (e.g., set `UV_PYTHON_INSTALL_DIR=/opt/python` when provisioning under `/opt`).
+- Each unit sets `Environment=RUNDUCT_STATE=%S/runduct/%i` to bridge systemd's `StateDirectory=runduct/%i` (`/var/lib/runduct/<id>` -> `/var/lib/private/runduct/<id>`) into `runduct`.
+
+## WebUI (optional)
+
+An independent, zero-coupling Ludic + HTMX WebUI lives under `web/` (`runduct-web`) and interacts with `runduct`, `systemctl --system`, and `journalctl --system` strictly via CLI contracts.
+
+```bash
+pip install -e ./web
+sudo cp systemd/runduct-web.service /etc/systemd/system/
+# Edit /path-to/runduct-web, /path-to/runduct, and /path-to/pipelines
+sudo systemctl daemon-reload
+sudo systemctl enable --now runduct-web.service
+```
+
+Run history lookup in `runduct-web` targets systemd-managed private state only (`RUNDUCT_STATE=<state_base>/<pipeline_id>`, defaulting to `/var/lib/runduct/<id>` which symlinks to `/var/lib/private/runduct/<id>`, read read-only via `CAP_DAC_READ_SEARCH`). Runs executed directly via CLI use `/var/lib/runduct` (root) or `~/.local/state/runduct` (non-root) and will not appear in the WebUI unless invoked with `RUNDUCT_STATE=/var/lib/runduct/<id>`.
+
+
