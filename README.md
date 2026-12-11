@@ -139,7 +139,7 @@ Run history lookup in `runduct-web` targets systemd-managed private state only (
 
 Runs executed directly via CLI use `/var/lib/runduct` (root) or `~/.local/state/runduct` (non-root) and will not appear in the WebUI unless invoked with `RUNDUCT_STATE=/var/lib/runduct/<id>`.
 
-Runtime overrides from the WebUI (the collapsible **Env** JSON box and per-step **Run** buttons on `simple`/`dag` cards) pass one-shot `RUNDUCT_OVERRIDE_{STEP,RESUME,ENV}` variables via a `0600` file under `/run/runduct/envs/override-<id>.env` (`EnvironmentFile=-` in the systemd templates, cleaned up automatically on exit by `ExecStopPost=+-rm -f`).
+Runtime overrides from the WebUI (the **Env** dialog button next to **Refresh** and per-step **Run** buttons on `simple`/`dag` cards) pass one-shot `RUNDUCT_OVERRIDE_{STEP,RESUME,ENV}` variables via a `0600` file under `/run/runduct/envs/override-<id>.env` (`EnvironmentFile=-` in the systemd templates, cleaned up automatically on exit by `ExecStopPost=+-rm -f`).
 
 ## Tips
 

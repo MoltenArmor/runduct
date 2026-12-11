@@ -31,7 +31,7 @@ from ludic.catalog.navigation import Navigation, NavItem
 from ludic.catalog.pages import Body, Head, HtmlPage
 from ludic.catalog.typography import Code, CodeBlock, Paragraph
 from ludic.components import Blank, Component, ComponentStrict
-from ludic.html import details, div, header, main, pre, summary
+from ludic.html import dialog, div, header, main, pre
 from ludic.types import AnyChildren, NoChildren
 
 from runduct_web.layout import layer_steps
@@ -209,6 +209,11 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
                 hx_target="#pipeline-status",
                 hx_swap="outerHTML",
             ),
+            Button(
+                "Env",
+                type="button",
+                popovertarget="env-dialog",
+            ),
             classes=["small"],
         )
 
@@ -243,19 +248,38 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
         return Stack(*children, id="pipeline-status", classes=["small"])
 
 
-class EnvPanel(Component[NoChildren, Attrs]):
-    """Collapsible runtime env JSON editor kept outside polled status fragments."""
+class EnvDialog(Component[NoChildren, Attrs]):
+    """Native HTML popover dialog for runtime env JSON, kept outside polled fragments."""
 
     @override
-    def render(self) -> details:
-        return details(
-            summary("Env"),
-            TextAreaField(
-                name="env_json",
-                rows=3,
-                placeholder='{"KEY": "VALUE"}',
+    def render(self) -> dialog:
+        return dialog(
+            Stack(
+                header(
+                    H3("Runtime Env", classes=["no-block-margin"]),
+                    Button(
+                        "Close",
+                        type="button",
+                        classes=["small"],
+                        popovertarget="env-dialog",
+                        popovertargetaction="hide",
+                    ),
+                    classes=["cluster", "justify-space-between", "align-center"],
+                ),
+                Paragraph(
+                    "JSON object passed to Start, Restart, and single-step Run."
+                ),
+                TextAreaField(
+                    name="env_json",
+                    rows=6,
+                    cols=48,
+                    placeholder='{"KEY": "VALUE"}',
+                ),
+                classes=["small"],
             ),
-            id="run-env-panel",
+            id="env-dialog",
+            attrs={"popover": "auto"},
+            classes=["box"],
         )
 
 
@@ -668,7 +692,6 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
         return main(
             Stack(
                 StatusPanel(pipeline=pipeline, state=state),
-                EnvPanel(),
                 TopologyPanel(
                     pipeline=pipeline,
                     runs=self.attrs["runs"],
@@ -686,6 +709,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                     is_busy=state.is_busy,
                 ),
             ),
+            EnvDialog(),
             id="main",
         )
 
