@@ -31,6 +31,7 @@ class StepYamlConf(TypedDict, total=False):
 
 
 class PipelineYamlConf(TypedDict, total=False):
+    description: str
     max_workers: int
     fail_fast: bool
     env: list[str | dict[str, object]]
@@ -251,6 +252,16 @@ def scan_pipeline(root: Path) -> PipelineSpec:
             )
     conf = load_yaml(cfg) if cfg else PipelineYamlConf()
 
+    raw_desc: object = conf.get("description")
+    if raw_desc is None:
+        description = None
+    elif not isinstance(raw_desc, str):
+        raise TypeError(
+            f"description must be a string, got: {type(raw_desc).__name__}"
+        )
+    else:
+        description = raw_desc.strip() or None
+
     if (max_workers := int(conf.get("max_workers", 4))) < 1:
         raise ValueError(f"max_workers must be >= 1, got: {max_workers}")
 
@@ -262,6 +273,7 @@ def scan_pipeline(root: Path) -> PipelineSpec:
         name=name,
         root=resolved,
         steps=steps,
+        description=description,
         env=_freeze_env(conf.get("env")),
         max_workers=max_workers,
         fail_fast=bool(conf.get("fail_fast", True)),

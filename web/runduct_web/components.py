@@ -41,6 +41,7 @@ from runduct_web.models import (
     PipelineView,
     RunView,
     StepLogs,
+    StepScript,
     StepView,
     UnitState,
 )
@@ -82,26 +83,28 @@ def _format_journal_lines(batch: JournalBatch) -> str:
 
 class StatusBannerAttrs(Attrs):
     state: UnitState
+    description: NotRequired[str | None]
 
 
 class StatusBanner(Component[NoChildren, StatusBannerAttrs]):
     @override
     def render(self) -> Message:
         state = self.attrs["state"]
+        body = self.attrs.get("description") or state.unit
         summary = f"{state.active} ({state.sub})"
         if state.result is not None and state.result != "success":
             summary = f"{summary} — result={state.result}"
         match state.active:
             case "active":
-                return MessageSuccess(Title(summary), state.unit)
+                return MessageSuccess(Title(summary), body)
             case "activating" | "reloading":
-                return MessageInfo(Title(summary), state.unit)
+                return MessageInfo(Title(summary), body)
             case "deactivating":
-                return MessageWarning(Title(summary), state.unit)
+                return MessageWarning(Title(summary), body)
             case "failed":
-                return MessageDanger(Title(summary), state.unit)
+                return MessageDanger(Title(summary), body)
             case _:
-                return Message(Title(summary), state.unit)
+                return Message(Title(summary), body)
 
 
 class UnitListAttrs(Attrs):
@@ -225,7 +228,7 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
 
         children: list[AnyChildren] = [
             title_bar,
-            StatusBanner(state=state),
+            StatusBanner(state=state, description=pipeline.description),
         ]
         if action_error is not None:
             children.append(MessageDanger(Title("Action failed"), action_error))
@@ -284,6 +287,71 @@ class EnvDialog(Component[NoChildren, Attrs]):
         )
 
 
+class StepScriptContentAttrs(Attrs):
+    script: StepScript
+
+
+class StepScriptContent(Component[NoChildren, StepScriptContentAttrs]):
+    @override
+    def render(self) -> Stack:
+        script = self.attrs["script"]
+        children: list[AnyChildren] = [Paragraph(Code(str(script.path)))]
+        if script.error is not None:
+            children.append(MessageWarning(Title("Read error"), script.error))
+        if script.truncated:
+            children.append(
+                MessageInfo("Showing leading preview only (script exceeded limit).")
+            )
+        if script.content is None:
+            display = "(not found)"
+        elif not script.content:
+            display = "(empty)"
+        else:
+            display = script.content
+        children.append(
+            CodeBlock(
+                display,
+                label=f"{script.step}/run",
+                copy_button=True,
+                remove_whitespaces=False,
+            )
+        )
+        return Stack(*children, classes=["small"])
+
+
+class StepScriptDialog(Component[NoChildren, Attrs]):
+    """Native HTML popover dialog displaying a step's `run` entrypoint script."""
+
+    @override
+    def render(self) -> dialog:
+        return dialog(
+            Stack(
+                header(
+                    H3("Step Script", classes=["no-block-margin"]),
+                    Button(
+                        "Close",
+                        type="button",
+                        classes=["small"],
+                        popovertarget="step-script-dialog",
+                        popovertargetaction="hide",
+                    ),
+                    classes=["cluster", "justify-space-between", "align-center"],
+                ),
+                div(Paragraph("Loading..."), id="step-script-body"),
+                classes=["small"],
+            ),
+            id="step-script-dialog",
+            attrs={"popover": "auto"},
+            classes=["box"],
+            style={
+                "margin": "auto",
+                "max-inline-size": "min(90vw, 100ch)",
+                "max-block-size": "85vh",
+                "overflow": "auto",
+            },
+        )
+
+
 class StepCardAttrs(Attrs):
     pipeline_id: str
     pipeline_kind: str
@@ -317,6 +385,16 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
                 hx_get=logs_url,
                 hx_target="#step-logs",
                 hx_swap="outerHTML",
+            ),
+            Button(
+                "Show",
+                type="button",
+                classes=["small"],
+                popovertarget="step-script-dialog",
+                popovertargetaction="show",
+                hx_get=f"/pipelines/{pid}/steps/{sname}/script",
+                hx_target="#step-script-body",
+                hx_swap="innerHTML",
             ),
         ]
         if pipeline_kind != "stream":
@@ -715,6 +793,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                 ),
             ),
             EnvDialog(),
+            StepScriptDialog(),
             id="main",
         )
 

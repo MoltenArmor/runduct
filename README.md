@@ -38,6 +38,7 @@ Without `pipeline.yaml`, steps chain lexicographically:
 Optional `pipeline.yaml`:
 
 ```yaml
+description: Example pipeline  # Optional human-readable description
 max_workers: 4           # simple/dag only (default: 4)
 fail_fast: true          # default: true
 env:                     # Applied in order: str forwards from host, mapping sets value

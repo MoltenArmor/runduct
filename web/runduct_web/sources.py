@@ -16,6 +16,7 @@ from runduct_web.models import (
     PipelineView,
     RunView,
     StepLogs,
+    StepScript,
     StepView,
     UnitAction,
     UnitState,
@@ -59,12 +60,14 @@ def _parse_step(raw: Mapping[str, object]) -> StepView:
         if isinstance(raw_inputs, Mapping)
         else {}
     )
+    raw_entry = raw.get("entry")
     raw_needs = raw.get("needs")
     raw_outputs = raw.get("outputs")
     raw_timeout = raw.get("timeout")
     raw_retries = raw.get("retries")
     return StepView(
         name=str(raw["name"]),
+        entry=Path(str(raw_entry)) if isinstance(raw_entry, str) else None,
         needs=tuple(str(x) for x in raw_needs) if isinstance(raw_needs, list) else (),
         outputs=(
             tuple(str(x) for x in raw_outputs) if isinstance(raw_outputs, list) else ()
@@ -83,6 +86,7 @@ def _parse_pipeline(raw: Mapping[str, object]) -> PipelineView:
         id=str(raw["id"]),
         kind=str(raw["kind"]),
         name=str(raw["name"]),
+        description=_non_empty(raw.get("description")),
         root=Path(str(raw["root"])),
         config_path=Path(str(raw_cfg)) if isinstance(raw_cfg, str) else None,
         max_workers=int(raw_workers) if isinstance(raw_workers, int) else 4,
@@ -394,6 +398,32 @@ def read_step_logs(
         stdout_truncated=stdout_trunc,
         stderr_truncated=stderr_trunc,
         error="; ".join(errors) if errors else None,
+    )
+
+
+def read_step_script(
+    entry: Path,
+    step: str,
+    *,
+    max_bytes: int = 128 * 1024,
+) -> StepScript:
+    """Read a step's `run` entrypoint script (read-only, leading preview)."""
+    try:
+        with open(entry, "rb") as fp:
+            data = fp.read(max_bytes + 1)
+    except FileNotFoundError:
+        return StepScript(step=step, path=entry, content=None)
+    except OSError as exc:
+        return StepScript(step=step, path=entry, content=None, error=str(exc))
+
+    truncated = len(data) > max_bytes
+    if truncated:
+        data = data[:max_bytes]
+    return StepScript(
+        step=step,
+        path=entry,
+        content=data.decode("utf-8", errors="replace"),
+        truncated=truncated,
     )
 
 

@@ -24,6 +24,7 @@ class WebConfig:
 @dataclass(frozen=True, slots=True)
 class StepView:
     name: str
+    entry: Path | None = None
     needs: tuple[str, ...] = ()
     outputs: tuple[str, ...] = ()
     inputs: Mapping[str, str] = field(default_factory=dict)
@@ -41,6 +42,7 @@ class PipelineView:
     max_workers: int
     fail_fast: bool
     steps: tuple[StepView, ...]
+    description: str | None = None
 
     @property
     def unit(self) -> str:
@@ -89,6 +91,15 @@ class StepLogs:
     stderr: str | None
     stdout_truncated: bool = False
     stderr_truncated: bool = False
+    error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StepScript:
+    step: str
+    path: Path
+    content: str | None
+    truncated: bool = False
     error: str | None = None
 
 

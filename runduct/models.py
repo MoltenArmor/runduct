@@ -114,6 +114,7 @@ class PipelineSpec:
     name: str
     root: Path
     steps: tuple[StepSpec, ...]
+    description: str | None = None
     env: tuple[EnvItem, ...] = ()
     max_workers: int = 4
     fail_fast: bool = True
@@ -132,6 +133,7 @@ class PipelineSpec:
             "id": self.id,
             "kind": str(self.kind),
             "name": self.name,
+            "description": self.description,
             "root": str(self.root),
             "config_path": str(self.config_path) if self.config_path else None,
             "max_workers": self.max_workers,

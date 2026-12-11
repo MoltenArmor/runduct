@@ -17,6 +17,7 @@ from runduct_web.components import (
     PipelineDetail,
     StatusUpdate,
     StepLogsPanel,
+    StepScriptContent,
     UnitList,
 )
 from runduct_web.models import PipelineView, RunView, UnitAction, WebConfig
@@ -30,6 +31,7 @@ from runduct_web.sources import (
     load_step_statuses,
     parse_env_json,
     read_step_logs,
+    read_step_script,
     run_unit_action,
     write_override_env,
 )
@@ -407,6 +409,20 @@ def create_app(cfg: WebConfig) -> LudicApp:
             step_logs=logs,
             is_live=(state.is_busy and logs.status == "running"),
         )
+
+    @app.get("/pipelines/{pipeline_id}/steps/{step}/script")
+    def step_script_view(
+        pipeline_id: str,
+        step: str,
+    ) -> StepScriptContent | LudicResponse:
+        _, pipeline = _lookup_pipeline(cfg, pipeline_id)
+        if pipeline is None:
+            return _not_found(f"Unknown pipeline: {pipeline_id}")
+        if (step_view := pipeline.step_map.get(step)) is None:
+            return _not_found(f"Unknown step {step!r} on pipeline {pipeline_id!r}")
+
+        entry = step_view.entry or (pipeline.root / step / "run")
+        return StepScriptContent(script=read_step_script(entry, step))
 
     @app.get("/pipelines/{pipeline_id}/logs")
     def pipeline_logs(

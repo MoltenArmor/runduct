@@ -84,6 +84,7 @@ def _format_pipeline(spec: PipelineSpec) -> str:
     return "\n".join(
         (
             f"pipeline : {spec.id}",
+            *((f"desc     : {spec.description}",) if spec.description else ()),
             f"root     : {spec.root}",
             f"config   : {spec.config_path or '(none, lexicographical default)'}",
             f"workers  : {spec.max_workers}  fail_fast={spec.fail_fast}",
