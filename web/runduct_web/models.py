@@ -1,0 +1,105 @@
+# pyright: standard
+"""Immutable data models for runduct-web."""
+
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+
+
+class UnitAction(StrEnum):
+    START = "start"
+    STOP = "stop"
+    RESTART = "restart"
+
+
+@dataclass(frozen=True, slots=True)
+class WebConfig:
+    pipelines_dir: Path
+    runduct_bin: str = "runduct"
+    state_base: Path = Path("/var/lib/runduct")
+
+
+@dataclass(frozen=True, slots=True)
+class StepView:
+    name: str
+    needs: tuple[str, ...] = ()
+    outputs: tuple[str, ...] = ()
+    inputs: frozendict[str, str] = frozendict()
+    timeout: float | None = None
+    retries: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineView:
+    id: str
+    kind: str
+    name: str
+    root: Path
+    config_path: Path | None
+    max_workers: int
+    fail_fast: bool
+    steps: tuple[StepView, ...]
+
+    @property
+    def unit(self) -> str:
+        prefix = "runduct-stream" if self.kind == "stream" else "runduct"
+        return f"{prefix}@{self.id}.service"
+
+    @property
+    def step_map(self) -> frozendict[str, StepView]:
+        return frozendict({s.name: s for s in self.steps})  # pyright: ignore[reportCallIssue]
+
+
+@dataclass(frozen=True, slots=True)
+class UnitState:
+    unit: str
+    load: str = "not-loaded"
+    active: str = "inactive"
+    sub: str = "dead"
+    result: str = ""
+    active_enter: str = ""
+    exit_ts: str = ""
+    exit_status: str = ""
+    description: str = ""
+
+    @property
+    def is_busy(self) -> bool:
+        return self.active in ("activating", "active", "deactivating", "reloading")
+
+
+@dataclass(frozen=True, slots=True)
+class RunView:
+    run_id: str
+    pipeline_id: str
+    status: str
+    started_at: str | None
+    finished_at: str | None
+    duration: float | None
+    run_dir: Path
+
+
+@dataclass(frozen=True, slots=True)
+class StepLogs:
+    step: str
+    run_id: str
+    status: str | None
+    stdout: str
+    stderr: str
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
+    error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class JournalEntry:
+    ts: str
+    priority: str
+    message: str
+    cursor: str
+
+
+@dataclass(frozen=True, slots=True)
+class JournalBatch:
+    entries: tuple[JournalEntry, ...]
+    cursor: str | None
+    error: str | None = None

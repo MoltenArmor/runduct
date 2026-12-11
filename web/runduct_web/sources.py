@@ -1,0 +1,392 @@
+# pyright: standard
+"""Subprocess and read-only file adapters (system-level systemd & runduct CLI)."""
+
+import json
+import os
+import subprocess
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import cast
+
+from runduct_web.models import (
+    JournalBatch,
+    JournalEntry,
+    PipelineView,
+    RunView,
+    StepLogs,
+    StepView,
+    UnitAction,
+    UnitState,
+    WebConfig,
+)
+
+_SHOW_PROPS = (
+    "LoadState,ActiveState,SubState,Result,"
+    "ActiveEnterTimestamp,ExecMainExitTimestamp,ExecMainStatus,Description"
+)
+_UNIT_PATTERNS = ("runduct@*.service", "runduct-stream@*.service")
+
+
+def _run_cmd(
+    cmd: tuple[str, ...],
+    *,
+    env: Mapping[str, str] | None = None,
+    timeout: float = 10.0,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd,
+        env=dict(env) if env is not None else None,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=timeout,
+    )
+
+
+def _parse_step(raw: Mapping[str, object]) -> StepView:
+    raw_inputs = raw.get("inputs")
+    inputs: frozendict[str, str] = (
+        frozendict({str(k): str(v) for k, v in raw_inputs.items()})  # pyright: ignore[reportCallIssue]
+        if isinstance(raw_inputs, Mapping)
+        else frozendict()
+    )
+    raw_needs = raw.get("needs")
+    raw_outputs = raw.get("outputs")
+    raw_timeout = raw.get("timeout")
+    raw_retries = raw.get("retries")
+    return StepView(
+        name=str(raw["name"]),
+        needs=tuple(str(x) for x in raw_needs) if isinstance(raw_needs, list) else (),
+        outputs=(
+            tuple(str(x) for x in raw_outputs) if isinstance(raw_outputs, list) else ()
+        ),
+        inputs=inputs,
+        timeout=float(raw_timeout) if isinstance(raw_timeout, (int, float)) else None,
+        retries=int(raw_retries) if isinstance(raw_retries, int) else 0,
+    )
+
+
+def _parse_pipeline(raw: Mapping[str, object]) -> PipelineView:
+    raw_steps = raw.get("steps")
+    raw_cfg = raw.get("config_path")
+    raw_workers = raw.get("max_workers")
+    return PipelineView(
+        id=str(raw["id"]),
+        kind=str(raw["kind"]),
+        name=str(raw["name"]),
+        root=Path(str(raw["root"])),
+        config_path=Path(str(raw_cfg)) if isinstance(raw_cfg, str) else None,
+        max_workers=int(raw_workers) if isinstance(raw_workers, int) else 4,
+        fail_fast=bool(raw.get("fail_fast", True)),
+        steps=(
+            tuple(_parse_step(s) for s in raw_steps if isinstance(s, Mapping))
+            if isinstance(raw_steps, list)
+            else ()
+        ),
+    )
+
+
+def fetch_pipelines(cfg: WebConfig) -> tuple[PipelineView, ...]:
+    """Scan pipelines_dir via `runduct list --json`."""
+    proc = _run_cmd((cfg.runduct_bin, "list", str(cfg.pipelines_dir), "--json"))
+    if proc.returncode != 0:
+        msg = proc.stderr.strip() or f"runduct list exited with {proc.returncode}"
+        raise RuntimeError(msg)
+    raw = cast(object, json.loads(proc.stdout))
+    if not isinstance(raw, list):
+        raise TypeError("Expected JSON list from runduct list --json")
+    return tuple(_parse_pipeline(item) for item in raw if isinstance(item, Mapping))
+
+
+def fetch_unit_states(units: tuple[str, ...]) -> frozendict[str, UnitState]:
+    """Batch-query system-level systemd unit states and left-join against known units."""
+    if not units:
+        return frozendict()
+    try:
+        proc = _run_cmd(
+            (
+                "systemctl",
+                "--system",
+                "list-units",
+                "--all",
+                "--no-pager",
+                "--output=json",
+                "--",
+                *_UNIT_PATTERNS,
+            )
+        )
+    except OSError as exc:
+        return frozendict(
+            {u: UnitState(unit=u, active="unknown", sub=str(exc)) for u in units}  # pyright: ignore[reportCallIssue]
+        )
+
+    if proc.returncode != 0:
+        err = proc.stderr.strip() or f"exit {proc.returncode}"
+        return frozendict(
+            {u: UnitState(unit=u, active="unknown", sub=err) for u in units}  # pyright: ignore[reportCallIssue]
+        )
+
+    unit_to_state: dict[str, UnitState] = {}
+    if proc.stdout.strip():
+        raw = cast(object, json.loads(proc.stdout))
+        if isinstance(raw, list):
+            for entry in raw:
+                if not isinstance(entry, Mapping):
+                    continue
+                if not isinstance(name := entry.get("unit"), str):
+                    continue
+                unit_to_state[name] = UnitState(
+                    unit=name,
+                    load=str(entry.get("load", "")),
+                    active=str(entry.get("active", "")),
+                    sub=str(entry.get("sub", "")),
+                    description=str(entry.get("description", "")),
+                )
+
+    return frozendict(
+        {u: unit_to_state.get(u, UnitState(unit=u)) for u in units}  # pyright: ignore[reportCallIssue]
+    )
+
+
+def fetch_unit_state(unit: str) -> UnitState:
+    """Query detailed properties for a single system-level systemd unit."""
+    try:
+        proc = _run_cmd(
+            (
+                "systemctl",
+                "--system",
+                "show",
+                "--no-pager",
+                "-p",
+                _SHOW_PROPS,
+                "--",
+                unit,
+            )
+        )
+    except OSError as exc:
+        return UnitState(unit=unit, active="unknown", sub=str(exc))
+
+    if proc.returncode != 0:
+        err = proc.stderr.strip() or f"exit {proc.returncode}"
+        return UnitState(unit=unit, active="unknown", sub=err)
+
+    props = {
+        k: v
+        for line in proc.stdout.splitlines()
+        if "=" in line
+        for k, _, v in (line.partition("="),)
+    }
+    return UnitState(
+        unit=unit,
+        load=props.get("LoadState", "not-loaded"),
+        active=props.get("ActiveState", "inactive"),
+        sub=props.get("SubState", "dead"),
+        result=props.get("Result", ""),
+        active_enter=props.get("ActiveEnterTimestamp", ""),
+        exit_ts=props.get("ExecMainExitTimestamp", ""),
+        exit_status=props.get("ExecMainStatus", ""),
+        description=props.get("Description", ""),
+    )
+
+
+def run_unit_action(unit: str, action: UnitAction) -> None:
+    """Trigger start/stop/restart on a system-level systemd unit without blocking."""
+    try:
+        proc = _run_cmd(
+            ("systemctl", "--system", str(action), "--no-block", "--", unit)
+        )
+    except OSError as exc:
+        raise RuntimeError(str(exc)) from exc
+    if proc.returncode != 0:
+        msg = proc.stderr.strip() or f"systemctl {action} exited with {proc.returncode}"
+        raise RuntimeError(msg)
+
+
+def fetch_runs(cfg: WebConfig, pipeline_id: str) -> tuple[RunView, ...]:
+    """List historical runs via `runduct runs <id> --json`."""
+    env = {**os.environ, "RUNDUCT_STATE": str(cfg.state_base / pipeline_id)}
+    try:
+        proc = _run_cmd((cfg.runduct_bin, "runs", pipeline_id, "--json"), env=env)
+    except OSError:
+        return ()
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return ()
+
+    raw = cast(object, json.loads(proc.stdout))
+    if not isinstance(raw, list):
+        return ()
+
+    runs: list[RunView] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        dur = item.get("duration")
+        runs.append(
+            RunView(
+                run_id=str(item["run_id"]),
+                pipeline_id=str(item["pipeline_id"]),
+                status=str(item["status"]),
+                started_at=(
+                    str(v) if isinstance(v := item.get("started_at"), str) else None
+                ),
+                finished_at=(
+                    str(v) if isinstance(v := item.get("finished_at"), str) else None
+                ),
+                duration=float(dur) if isinstance(dur, (int, float)) else None,
+                run_dir=Path(str(item["run_dir"])),
+            )
+        )
+    return tuple(runs)
+
+
+def load_step_statuses(run_dir: Path) -> frozendict[str, str]:
+    """Read step statuses from a run's `events.jsonl` (best-effort)."""
+    events_path = run_dir / "events.jsonl"
+    try:
+        lines = events_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return frozendict()
+
+    step_to_status: dict[str, str] = {}
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            ev = cast(object, json.loads(line))
+        except ValueError:
+            continue
+        if not isinstance(ev, Mapping) or not isinstance(step := ev.get("step"), str):
+            continue
+        match ev.get("event"):
+            case "step_started":
+                step_to_status[step] = "running"
+            case "step_finished":
+                if isinstance(st := ev.get("status"), str):
+                    step_to_status[step] = st
+            case "step_cached":
+                step_to_status[step] = "cached"
+            case "step_skipped":
+                step_to_status[step] = "skipped"
+            case _:
+                pass
+    return frozendict(step_to_status)  # pyright: ignore[reportCallIssue]
+
+
+def _read_tail(path: Path, max_bytes: int) -> tuple[str, bool]:
+    size = path.stat().st_size
+    truncated = size > max_bytes
+    with open(path, "rb") as fp:
+        if truncated:
+            fp.seek(-max_bytes, os.SEEK_END)
+        data = fp.read()
+    return data.decode("utf-8", errors="replace"), truncated
+
+
+def read_step_logs(
+    run_dir: Path,
+    step: str,
+    status: str | None = None,
+    *,
+    max_bytes: int = 128 * 1024,
+) -> StepLogs:
+    """Read tail of `<run_dir>/logs/<step>.{stdout,stderr}` without mutating disk."""
+    logs_dir = run_dir / "logs"
+    errors: list[str] = []
+
+    def read_stream(stream_name: str) -> tuple[str, bool]:
+        try:
+            return _read_tail(logs_dir / f"{step}.{stream_name}", max_bytes)
+        except FileNotFoundError:
+            return "", False
+        except OSError as exc:
+            errors.append(f"{stream_name}: {exc}")
+            return "", False
+
+    stdout, stdout_trunc = read_stream("stdout")
+    stderr, stderr_trunc = read_stream("stderr")
+    return StepLogs(
+        step=step,
+        run_id=run_dir.name,
+        status=status,
+        stdout=stdout,
+        stderr=stderr,
+        stdout_truncated=stdout_trunc,
+        stderr_truncated=stderr_trunc,
+        error="; ".join(errors) if errors else None,
+    )
+
+
+def _format_journal_ts(raw_us: object) -> str:
+    if not isinstance(raw_us, (str, int)):
+        return ""
+    try:
+        dt = datetime.fromtimestamp(int(raw_us) / 1_000_000, tz=UTC)
+    except ValueError, OSError:
+        return ""
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _decode_journal_message(raw_msg: object) -> str:
+    if isinstance(raw_msg, str):
+        return raw_msg
+    if isinstance(raw_msg, list):
+        try:
+            return bytes(int(b) for b in raw_msg).decode("utf-8", errors="replace")
+        except ValueError, TypeError:
+            return str(raw_msg)
+    return ""
+
+
+def fetch_journal(
+    unit: str,
+    *,
+    cursor: str | None = None,
+    lines: int = 80,
+) -> JournalBatch:
+    """Read pipeline logs from system journald via `journalctl --output=json`."""
+    cmd: tuple[str, ...] = (
+        "journalctl",
+        "--system",
+        "--no-pager",
+        "--output=json",
+        "-u",
+        unit,
+        *(
+            (f"--after-cursor={cursor}",)
+            if cursor
+            else ("-n", str(lines))
+        ),
+    )
+    try:
+        proc = _run_cmd(cmd)
+    except OSError as exc:
+        return JournalBatch(entries=(), cursor=cursor, error=str(exc))
+
+    if proc.returncode != 0:
+        err = proc.stderr.strip() or f"journalctl exited with {proc.returncode}"
+        return JournalBatch(entries=(), cursor=cursor, error=err)
+
+    entries: list[JournalEntry] = []
+    last_cursor = cursor
+    for line in proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = cast(object, json.loads(line))
+        except ValueError:
+            continue
+        if not isinstance(obj, Mapping):
+            continue
+        cur = str(obj.get("__CURSOR", ""))
+        if cur:
+            last_cursor = cur
+        entries.append(
+            JournalEntry(
+                ts=_format_journal_ts(obj.get("__REALTIME_TIMESTAMP")),
+                priority=str(obj.get("PRIORITY", "")),
+                message=_decode_journal_message(obj.get("MESSAGE")),
+                cursor=cur,
+            )
+        )
+    return JournalBatch(entries=tuple(entries), cursor=last_cursor)

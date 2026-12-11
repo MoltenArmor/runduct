@@ -1,0 +1,47 @@
+# System-level systemd unit for runduct-web (minimal Ludic + HTMX WebUI).
+#
+# Serves a single pipelines directory, talks to system-level systemd/journald,
+# and reads per-step stdout/stderr logs read-only. Listens on loopback by default.
+#
+# Usage:
+#   cp systemd/runduct-web.service /etc/systemd/system/
+#   # Edit /path-to/runduct-web, /path-to/runduct, and /path-to/pipelines
+#   systemctl daemon-reload
+#   systemctl enable --now runduct-web.service
+
+[Unit]
+Description=runduct WebUI
+After=network-online.target
+ConditionPathIsDirectory=/path-to/pipelines
+
+[Service]
+Type=simple
+ExecStart=/path-to/runduct-web /path-to/pipelines --runduct-bin /path-to/runduct --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5s
+
+# Read-only filesystem; only retain CAP_DAC_READ_SEARCH to read 0700 DynamicUser step logs
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectHome=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target
