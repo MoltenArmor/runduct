@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "runduct"
 version = "0.1.0"
 description = "Dumb-executor pipeline runner built on OS primitives"
-requires-python = ">=3.15"
+requires-python = ">=3.12"
 dependencies = [
     "pyyaml>=6.0",
 ]
@@ -18,5 +18,5 @@ runduct = "runduct.cli:main"
 include = ["runduct*"]
 
 [tool.pyright]
-pythonVersion = "3.15"
+pythonVersion = "3.12"
 typeCheckingMode = "standard"

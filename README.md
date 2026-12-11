@@ -14,7 +14,7 @@ Encoded in the pipeline directory name as `<type>@<name>`:
 
 ## Install
 
-Requires Python `>= 3.15` and POSIX (Linux / macOS).
+Requires Python `>= 3.12` and POSIX (Linux / macOS).
 
 ```bash
 pip install -e .
@@ -122,7 +122,7 @@ Deployment notes:
 
 ## WebUI (optional)
 
-An independent, zero-coupling Ludic + HTMX WebUI lives under `web/` (`runduct-web`) and interacts with `runduct`, `systemctl --system`, and `journalctl --system` strictly via CLI contracts.
+An independent, zero-coupling Ludic + HTMX WebUI lives under `web/` (`runduct-web`, requires Python `>= 3.14` due to `ludic`) and interacts with `runduct`, `systemctl --system`, and `journalctl --system` strictly via CLI contracts.
 
 ```bash
 pip install -e ./web

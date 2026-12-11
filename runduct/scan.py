@@ -132,11 +132,9 @@ def _build_steps(
                     else ()
                 ),
                 inputs=(
-                    frozendict(
-                        {"default": ArtifactRef(scanned[idx - 1][0], "default")}  # pyright: ignore[reportCallIssue]
-                    )
+                    {"default": ArtifactRef(scanned[idx - 1][0], "default")}
                     if kind in (PipelineKind.DAG, PipelineKind.STREAM) and idx > 0
-                    else frozendict()
+                    else {}
                 ),
             )
             for idx, (name, step_dir, entry) in enumerate(scanned)
@@ -166,12 +164,10 @@ def _build_steps(
                 f"simple pipeline step {name!r} does not support inputs/outputs; use dag@<name>"
             )
 
-        inputs: frozendict[str, ArtifactRef] = frozendict(
-            {  # pyright: ignore[reportCallIssue]
-                _assert_port(name, "input", str(port)): ArtifactRef.from_str(str(ref))
-                for port, ref in raw_inputs.items()
-            }
-        )
+        inputs: dict[str, ArtifactRef] = {
+            _assert_port(name, "input", str(port)): ArtifactRef.from_str(str(ref))
+            for port, ref in raw_inputs.items()
+        }
         for port, ref in inputs.items():
             if ref.step not in known:
                 raise ValueError(

@@ -1,7 +1,8 @@
 # pyright: standard
 """Immutable data models for runduct-web."""
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
@@ -24,7 +25,7 @@ class StepView:
     name: str
     needs: tuple[str, ...] = ()
     outputs: tuple[str, ...] = ()
-    inputs: frozendict[str, str] = frozendict()
+    inputs: Mapping[str, str] = field(default_factory=dict)
     timeout: float | None = None
     retries: int = 0
 
@@ -46,8 +47,8 @@ class PipelineView:
         return f"{prefix}@{self.id}.service"
 
     @property
-    def step_map(self) -> frozendict[str, StepView]:
-        return frozendict({s.name: s for s in self.steps})  # pyright: ignore[reportCallIssue]
+    def step_map(self) -> Mapping[str, StepView]:
+        return {s.name: s for s in self.steps}
 
 
 @dataclass(frozen=True, slots=True)

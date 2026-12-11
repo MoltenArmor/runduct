@@ -10,6 +10,7 @@ State root precedence:
 import json
 import os
 import secrets
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -102,9 +103,9 @@ def resolve_run(
     return target
 
 
-def load_statuses(run_dir: Path) -> frozendict[str, StepStatus]:
+def load_statuses(run_dir: Path) -> Mapping[str, StepStatus]:
     if not (events_path := run_dir / "events.jsonl").is_file():
-        return frozendict()
+        return {}
 
     step_to_status: dict[str, StepStatus] = {}
     for line in events_path.read_text(encoding="utf-8").splitlines():
@@ -123,7 +124,7 @@ def load_statuses(run_dir: Path) -> frozendict[str, StepStatus]:
                 step_to_status[step] = StepStatus.SKIPPED
             case _:
                 pass
-    return frozendict(step_to_status)  # pyright: ignore[reportCallIssue]
+    return step_to_status
 
 
 def _load_summary(pipeline_id: str, run_dir: Path) -> RunSummary:

@@ -5,7 +5,8 @@ Every data structure crossing module boundaries is frozen to enforce clear
 contracts and prevent implicit mutation.
 """
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Self
@@ -88,7 +89,7 @@ class StepSpec:
     entry: Path
     needs: tuple[str, ...] = ()
     outputs: tuple[str, ...] = ()
-    inputs: frozendict[str, ArtifactRef] = frozendict()
+    inputs: Mapping[str, ArtifactRef] = field(default_factory=dict)
     env: tuple[EnvItem, ...] = ()
     timeout: float | None = None
     retries: int = 0
@@ -123,8 +124,8 @@ class PipelineSpec:
         return f"{self.kind}@{self.name}"
 
     @property
-    def step_map(self) -> frozendict[str, StepSpec]:
-        return frozendict({s.name: s for s in self.steps})  # pyright: ignore[reportCallIssue]
+    def step_map(self) -> Mapping[str, StepSpec]:
+        return {s.name: s for s in self.steps}
 
     def to_json(self) -> dict[str, JSON]:
         return {

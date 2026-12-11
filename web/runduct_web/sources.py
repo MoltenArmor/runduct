@@ -53,10 +53,10 @@ def _run_cmd(
 
 def _parse_step(raw: Mapping[str, object]) -> StepView:
     raw_inputs = raw.get("inputs")
-    inputs: frozendict[str, str] = (
-        frozendict({str(k): str(v) for k, v in raw_inputs.items()})  # pyright: ignore[reportCallIssue]
+    inputs: dict[str, str] = (
+        {str(k): str(v) for k, v in raw_inputs.items()}
         if isinstance(raw_inputs, Mapping)
-        else frozendict()
+        else {}
     )
     raw_needs = raw.get("needs")
     raw_outputs = raw.get("outputs")
@@ -106,10 +106,10 @@ def fetch_pipelines(cfg: WebConfig) -> tuple[PipelineView, ...]:
     return tuple(_parse_pipeline(item) for item in raw if isinstance(item, Mapping))
 
 
-def fetch_unit_states(units: tuple[str, ...]) -> frozendict[str, UnitState]:
+def fetch_unit_states(units: tuple[str, ...]) -> Mapping[str, UnitState]:
     """Batch-query system-level systemd unit states and left-join against known units."""
     if not units:
-        return frozendict()
+        return {}
     try:
         proc = _run_cmd(
             (
@@ -124,15 +124,11 @@ def fetch_unit_states(units: tuple[str, ...]) -> frozendict[str, UnitState]:
             )
         )
     except OSError as exc:
-        return frozendict(
-            {u: UnitState(unit=u, active="unknown", sub=str(exc)) for u in units}  # pyright: ignore[reportCallIssue]
-        )
+        return {u: UnitState(unit=u, active="unknown", sub=str(exc)) for u in units}
 
     if proc.returncode != 0:
         err = _non_empty(proc.stderr) or f"exit {proc.returncode}"
-        return frozendict(
-            {u: UnitState(unit=u, active="unknown", sub=err) for u in units}  # pyright: ignore[reportCallIssue]
-        )
+        return {u: UnitState(unit=u, active="unknown", sub=err) for u in units}
 
     unit_to_state: dict[str, UnitState] = {}
     if proc.stdout.strip():
@@ -151,9 +147,7 @@ def fetch_unit_states(units: tuple[str, ...]) -> frozendict[str, UnitState]:
                     description=_non_empty(entry.get("description")),
                 )
 
-    return frozendict(
-        {u: unit_to_state.get(u, UnitState(unit=u)) for u in units}  # pyright: ignore[reportCallIssue]
-    )
+    return {u: unit_to_state.get(u, UnitState(unit=u)) for u in units}
 
 
 def fetch_unit_state(unit: str) -> UnitState:
@@ -243,13 +237,13 @@ def fetch_runs(cfg: WebConfig, pipeline_id: str) -> tuple[RunView, ...]:
     return tuple(runs)
 
 
-def load_step_statuses(run_dir: Path) -> frozendict[str, str]:
+def load_step_statuses(run_dir: Path) -> Mapping[str, str]:
     """Read step statuses from a run's `events.jsonl` (best-effort)."""
     events_path = run_dir / "events.jsonl"
     try:
         lines = events_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return frozendict()
+        return {}
 
     step_to_status: dict[str, str] = {}
     for line in lines:
@@ -273,7 +267,7 @@ def load_step_statuses(run_dir: Path) -> frozendict[str, str]:
                 step_to_status[step] = "skipped"
             case _:
                 pass
-    return frozendict(step_to_status)  # pyright: ignore[reportCallIssue]
+    return step_to_status
 
 
 def _read_tail(path: Path, max_bytes: int) -> tuple[str, bool]:
@@ -325,7 +319,7 @@ def _format_journal_ts(raw_us: object) -> str | None:
         return None
     try:
         dt = datetime.fromtimestamp(int(raw_us) / 1_000_000, tz=UTC)
-    except ValueError, OSError:
+    except (ValueError, OSError):
         return None
     return dt.strftime("%Y-%m-%d %H:%M:%S")
 
@@ -338,7 +332,7 @@ def _decode_journal_message(raw_msg: object) -> str | None:
     if isinstance(raw_msg, list):
         try:
             return bytes(int(b) for b in raw_msg).decode("utf-8", errors="replace")
-        except ValueError, TypeError:
+        except (ValueError, TypeError):
             return str(raw_msg)
     return str(raw_msg)
 

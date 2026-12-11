@@ -42,7 +42,7 @@ def _clean_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
-def _generate_artifact_env(step: StepSpec, layout: RunLayout) -> frozendict[str, str]:
+def _generate_artifact_env(step: StepSpec, layout: RunLayout) -> dict[str, str]:
     env: dict[str, str] = {}
     for port, ref in step.inputs.items():
         path = str(layout.artifact_dir(ref.step, ref.output))
@@ -54,7 +54,7 @@ def _generate_artifact_env(step: StepSpec, layout: RunLayout) -> frozendict[str,
         env[f"RUNDUCT_OUT_{out.replace('-', '_').upper()}"] = path
         if out == "default":
             env["RUNDUCT_OUT"] = path
-    return frozendict(env)  # pyright: ignore[reportCallIssue]
+    return env
 
 
 def _resolve_reusable(spec: PipelineSpec, prev_run_dir: Path) -> frozenset[str]:

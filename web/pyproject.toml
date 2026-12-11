@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "runduct-web"
 version = "0.1.0"
 description = "Minimal Ludic + HTMX WebUI for systemd-managed runduct pipelines"
-requires-python = ">=3.15"
+requires-python = ">=3.14"
 dependencies = [
     "ludic[full]",
     "uvicorn",
@@ -19,5 +19,5 @@ runduct-web = "runduct_web.app:main"
 include = ["runduct_web*"]
 
 [tool.pyright]
-pythonVersion = "3.15"
+pythonVersion = "3.14"
 typeCheckingMode = "standard"

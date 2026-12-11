@@ -119,14 +119,14 @@ def killpg(proc: subprocess.Popen[bytes]) -> None:
         return
     try:
         os.killpg(proc.pid, signal.SIGTERM)
-    except ProcessLookupError, PermissionError:
+    except (ProcessLookupError, PermissionError):
         return
     try:
         proc.wait(timeout=3.0)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError, PermissionError:
+        except (ProcessLookupError, PermissionError):
             pass
         proc.wait()
 
@@ -136,7 +136,7 @@ def generate_step_env(
     spec: PipelineSpec,
     layout: RunLayout,
     *,
-    extra_env: frozendict[str, str] = frozendict(),
+    extra_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     env = {k: v for k in BASE_ENV_KEYS if (v := os.getenv(k)) is not None}
     for item in (*spec.env, *step.env):
@@ -148,7 +148,7 @@ def generate_step_env(
                 env[key] = val
     return {
         **env,
-        **extra_env,
+        **(extra_env if extra_env is not None else {}),
         "RUNDUCT_PIPELINE": spec.id,
         "RUNDUCT_RUN_ID": layout.run_id,
         "RUNDUCT_STEP": step.name,
@@ -162,7 +162,7 @@ def run_step(
     layout: RunLayout,
     sink: EventSink,
     *,
-    extra_env: frozendict[str, str] = frozendict(),
+    extra_env: Mapping[str, str] | None = None,
     before_attempt: Callable[[int], None] | None = None,
 ) -> StepResult:
     stdout_file = layout.stdout_file(step.name)

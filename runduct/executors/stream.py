@@ -45,7 +45,7 @@ class _StopStream(BaseException):
 def _generate_pipe_env(
     step: StepSpec,
     ref_to_fifo: dict[ArtifactRef, Path],
-) -> frozendict[str, str]:
+) -> dict[str, str]:
     env: dict[str, str] = {}
     for port, ref in step.inputs.items():
         if (fifo := ref_to_fifo.get(ref)) is None:
@@ -59,7 +59,7 @@ def _generate_pipe_env(
         env[f"RUNDUCT_PIPE_OUT_{out.replace('-', '_').upper()}"] = str(fifo)
         if out == "default":
             env["RUNDUCT_PIPE_OUT"] = str(fifo)
-    return frozendict(env)  # pyright: ignore[reportCallIssue]
+    return env
 
 
 def _setup_channels(
@@ -99,7 +99,7 @@ def _kill_peers(
     for proc in live:
         try:
             os.killpg(proc.pid, signal.SIGTERM)
-        except ProcessLookupError, PermissionError:
+        except (ProcessLookupError, PermissionError):
             pass
     for proc in live:
         try:
@@ -107,7 +107,7 @@ def _kill_peers(
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError, PermissionError:
+            except (ProcessLookupError, PermissionError):
                 pass
             proc.wait()
 
