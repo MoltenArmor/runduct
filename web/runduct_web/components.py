@@ -28,7 +28,7 @@ from ludic.catalog.messages import (
 )
 from ludic.catalog.navigation import Navigation, NavItem
 from ludic.catalog.pages import Body, Head, HtmlPage
-from ludic.catalog.typography import Code, Paragraph
+from ludic.catalog.typography import Code, CodeBlock, Paragraph
 from ludic.components import Component, ComponentStrict
 from ludic.html import div, header, main, pre
 from ludic.types import AnyChildren, NoChildren
@@ -253,7 +253,7 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
         btn_cls = _step_button_cls(status)
 
         details: list[AnyChildren] = [
-            Cluster(
+            div(
                 btn_cls(
                     label,
                     classes=["small"],
@@ -261,7 +261,7 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
                     hx_target="#step-logs",
                     hx_swap="outerHTML",
                 ),
-                classes=["centered"],
+                classes=["cluster", "flex-end"],
             )
         ]
         if step.needs:
@@ -342,7 +342,7 @@ class StreamLogBoxAttrs(Attrs):
 
 class StreamLogBox(Component[NoChildren, StreamLogBoxAttrs]):
     @override
-    def render(self) -> Box:
+    def render(self) -> CodeBlock:
         text = self.attrs["text"]
         if text is None:
             display = "(not recorded)"
@@ -350,7 +350,7 @@ class StreamLogBox(Component[NoChildren, StreamLogBoxAttrs]):
             display = "(empty)"
         else:
             display = text
-        return Box(pre(display), classes=["small"])
+        return CodeBlock(display, remove_whitespaces=False)
 
 
 class StepLogsPanelAttrs(Attrs):
@@ -468,7 +468,7 @@ class JournalPanel(Component[NoChildren, JournalPanelAttrs]):
             _format_journal_lines(batch) if batch.entries else "(no journal entries)"
         )
         children.append(
-            Box(pre(content, id="journal-lines"), classes=["small"])
+            CodeBlock(content, id="journal-lines", remove_whitespaces=False)
         )
         children.append(
             JournalPoller(
