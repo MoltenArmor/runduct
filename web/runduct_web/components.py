@@ -241,7 +241,7 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
                 *children,
                 id="pipeline-status",
                 classes=["small"],
-                hx_get=f"/pipelines/{pid}/status",
+                hx_get=f"/pipelines/{pid}/status?polling=1",
                 hx_trigger="every 2s",
                 hx_swap="outerHTML",
             )
@@ -442,6 +442,7 @@ class StepLogsPanelAttrs(Attrs):
     step_logs: NotRequired[StepLogs | None]
     message: NotRequired[str | None]
     is_live: NotRequired[bool]
+    oob: NotRequired[bool]
 
 
 class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
@@ -450,14 +451,14 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
         step_logs = self.attrs.get("step_logs")
         if step_logs is None:
             message = self.attrs.get("message")
-            return Box(
-                MessageInfo(
-                    message
-                    if message is not None
-                    else "Click any step above to inspect its stdout and stderr."
-                ),
-                id="step-logs",
+            content = MessageInfo(
+                message
+                if message is not None
+                else "Click any step above to inspect its stdout and stderr."
             )
+            if self.attrs.get("oob", False):
+                return Box(content, id="step-logs", hx_swap_oob="outerHTML")
+            return Box(content, id="step-logs")
 
         pid = _url_id(self.attrs["pipeline_id"])
         sname = _url_id(step_logs.step)
@@ -636,6 +637,7 @@ class StatusUpdateAttrs(Attrs):
     action_error: NotRequired[str | None]
     force_poll: NotRequired[bool]
     wake_journal: NotRequired[bool]
+    reset_step_logs: NotRequired[bool]
 
 
 class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
@@ -663,6 +665,8 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
                 oob=True,
             ),
         ]
+        if self.attrs.get("reset_step_logs", False):
+            items.append(StepLogsPanel(pipeline_id=pipeline.id, oob=True))
         if self.attrs.get("wake_journal", False):
             items.append(
                 JournalPoller(

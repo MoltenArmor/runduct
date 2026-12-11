@@ -92,6 +92,8 @@ def _build_status_update(
     action_error: str | None = None,
     force_poll: bool = False,
     wake_journal: bool = False,
+    reset_step_logs: bool = False,
+    from_poll: bool = False,
 ) -> StatusUpdate:
     state = fetch_unit_state(pipeline.unit)
     runs = fetch_runs(cfg, pipeline.id)
@@ -109,6 +111,7 @@ def _build_status_update(
         action_error=action_error,
         force_poll=force_poll,
         wake_journal=wake_journal,
+        reset_step_logs=(reset_step_logs or (from_poll and not state.is_busy)),
     )
 
 
@@ -225,11 +228,19 @@ def create_app(cfg: WebConfig) -> LudicApp:
         )
 
     @app.get("/pipelines/{pipeline_id}/status")
-    def pipeline_status(pipeline_id: str) -> StatusUpdate | LudicResponse:
+    def pipeline_status(
+        request: Request,
+        pipeline_id: str,
+    ) -> StatusUpdate | LudicResponse:
         pipelines, pipeline = _lookup_pipeline(cfg, pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
-        return _build_status_update(cfg, pipelines, pipeline)
+        return _build_status_update(
+            cfg,
+            pipelines,
+            pipeline,
+            from_poll=(_query_param(request, "polling") == "1"),
+        )
 
     @app.post("/pipelines/{pipeline_id}/{action}")
     async def pipeline_action(
@@ -286,6 +297,9 @@ def create_app(cfg: WebConfig) -> LudicApp:
             action_error=error,
             force_poll=(error is None),
             wake_journal=(error is None),
+            reset_step_logs=(
+                error is None and unit_action in (UnitAction.START, UnitAction.RESTART)
+            ),
         )
 
     @app.post("/pipelines/{pipeline_id}/steps/{step}/run")
@@ -359,6 +373,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
             action_error=error,
             force_poll=(error is None),
             wake_journal=(error is None),
+            reset_step_logs=(error is None),
         )
 
     @app.get("/pipelines/{pipeline_id}/steps/{step}/logs")
