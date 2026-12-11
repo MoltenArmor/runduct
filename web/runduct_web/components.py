@@ -326,7 +326,7 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                 )
                 for r in runs[:8]
             )
-            children.append(Cluster(*run_buttons, classes=["small"]))
+            children.append(div(*run_buttons, classes=["cluster", "small"]))
         else:
             children.append(Paragraph("No recorded runs yet."))
 
