@@ -15,6 +15,7 @@ from ludic.catalog.buttons import (
     ButtonSuccess,
     ButtonWarning,
 )
+from ludic.catalog.forms import TextAreaField
 from ludic.catalog.headers import H1, H2, H3, H4
 from ludic.catalog.items import Key, Pairs, Value
 from ludic.catalog.layouts import Box, Cluster, Grid, Sidebar, Stack, WithSidebar
@@ -30,7 +31,7 @@ from ludic.catalog.navigation import Navigation, NavItem
 from ludic.catalog.pages import Body, Head, HtmlPage
 from ludic.catalog.typography import Code, CodeBlock, Paragraph
 from ludic.components import Blank, Component, ComponentStrict
-from ludic.html import div, header, main, pre
+from ludic.html import details, div, header, main, pre, summary
 from ludic.types import AnyChildren, NoChildren
 
 from runduct_web.layout import layer_steps
@@ -185,6 +186,7 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
             ButtonPrimary(
                 "Start",
                 hx_post=f"/pipelines/{pid}/start",
+                hx_include="#env_json",
                 hx_target="#pipeline-status",
                 hx_swap="outerHTML",
             ),
@@ -197,6 +199,7 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
             ButtonSecondary(
                 "Restart",
                 hx_post=f"/pipelines/{pid}/restart",
+                hx_include="#env_json",
                 hx_target="#pipeline-status",
                 hx_swap="outerHTML",
             ),
@@ -240,8 +243,25 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
         return Stack(*children, id="pipeline-status", classes=["small"])
 
 
+class EnvPanel(Component[NoChildren, Attrs]):
+    """Collapsible runtime env JSON editor kept outside polled status fragments."""
+
+    @override
+    def render(self) -> details:
+        return details(
+            summary("Env"),
+            TextAreaField(
+                name="env_json",
+                rows=3,
+                placeholder='{"KEY": "VALUE"}',
+            ),
+            id="run-env-panel",
+        )
+
+
 class StepCardAttrs(Attrs):
     pipeline_id: str
+    pipeline_kind: str
     step: StepView
     status: NotRequired[str | None]
     run_id: NotRequired[str | None]
@@ -251,6 +271,7 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
     @override
     def render(self) -> Box:
         pid = _url_id(self.attrs["pipeline_id"])
+        pipeline_kind = self.attrs["pipeline_kind"]
         step = self.attrs["step"]
         status = self.attrs.get("status")
         run_id = self.attrs.get("run_id")
@@ -264,35 +285,52 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
         label = f"{step.name} ({status})" if status is not None else step.name
         btn_cls = _step_button_cls(status)
 
-        details: list[AnyChildren] = [
-            div(
-                btn_cls(
-                    label,
-                    classes=["small"],
-                    hx_get=logs_url,
-                    hx_target="#step-logs",
-                    hx_swap="outerHTML",
-                ),
-                classes=["cluster", "flex-end"],
+        buttons: list[AnyChildren] = [
+            btn_cls(
+                label,
+                classes=["small"],
+                hx_get=logs_url,
+                hx_target="#step-logs",
+                hx_swap="outerHTML",
+            ),
+        ]
+        if pipeline_kind != "stream":
+            run_url = (
+                f"/pipelines/{pid}/steps/{sname}/run?{urlencode({'run_id': run_id})}"
+                if run_id is not None and pipeline_kind == "dag"
+                else f"/pipelines/{pid}/steps/{sname}/run"
             )
+            buttons.append(
+                Button(
+                    "Run",
+                    classes=["small"],
+                    hx_post=run_url,
+                    hx_include="#env_json",
+                    hx_target="#pipeline-status",
+                    hx_swap="outerHTML",
+                )
+            )
+
+        card_items: list[AnyChildren] = [
+            div(*buttons, classes=["cluster", "flex-end", "small"])
         ]
         if step.needs:
-            details.append(Paragraph("needs: ", Code(", ".join(step.needs))))
+            card_items.append(Paragraph("needs: ", Code(", ".join(step.needs))))
         if step.inputs:
-            details.append(
+            card_items.append(
                 Paragraph(
                     "in: ",
                     Code(", ".join(f"{k}<-{v}" for k, v in step.inputs.items())),
                 )
             )
         if step.outputs:
-            details.append(Paragraph("out: ", Code(", ".join(step.outputs))))
+            card_items.append(Paragraph("out: ", Code(", ".join(step.outputs))))
         if step.timeout is not None:
-            details.append(Paragraph(f"timeout: {step.timeout}s"))
+            card_items.append(Paragraph(f"timeout: {step.timeout}s"))
         if step.retries:
-            details.append(Paragraph(f"retries: {step.retries}"))
+            card_items.append(Paragraph(f"retries: {step.retries}"))
 
-        return Box(Stack(*details, classes=["tiny"]), classes=["small"])
+        return Box(Stack(*card_items, classes=["tiny"]), classes=["small"])
 
 
 class TopologyPanelAttrs(Attrs):
@@ -337,6 +375,7 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                     *(
                         StepCard(
                             pipeline_id=pipeline.id,
+                            pipeline_kind=pipeline.kind,
                             step=step,
                             status=step_statuses.get(step.name),
                             run_id=selected_run_id,
@@ -629,6 +668,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
         return main(
             Stack(
                 StatusPanel(pipeline=pipeline, state=state),
+                EnvPanel(),
                 TopologyPanel(
                     pipeline=pipeline,
                     runs=self.attrs["runs"],

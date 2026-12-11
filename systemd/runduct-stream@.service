@@ -17,6 +17,9 @@ ConditionPathIsDirectory=/path-to/pipelines/%i
 Type=exec
 ExecStart=/path-to/runduct run /path-to/pipelines/%i
 Environment=RUNDUCT_STATE=%S/runduct/%i
+EnvironmentFile=-/run/runduct/envs/override-%i.env
+ExecStopPost=+-rm -f /run/runduct/envs/override-%i.env
+ReadWritePaths=-/run/runduct/envs
 Restart=on-failure
 RestartSec=5s
 

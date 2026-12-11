@@ -4,14 +4,16 @@
 Subcommands:
 - runduct list [root] [--json]
 - runduct inspect <pipeline_dir> [--json]
-- runduct run <pipeline_dir> [--json] [--resume <run_id|latest>]
+- runduct run <pipeline_dir> [--json] [--resume <run_id|latest>] [--step STEP] [--env KEY=VALUE]
 - runduct runs <pipeline_dir> [--json]
 """
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
+from typing import cast
 
 from runduct.executors.dag import run_dag
 from runduct.executors.simple import run_simple
@@ -23,6 +25,46 @@ from runduct.scan import (
     scan_pipelines,
 )
 from runduct.state import load_runs, resolve_state_root
+
+
+def _assert_env_key(key: str) -> str:
+    if not key or "=" in key or "\0" in key:
+        raise ValueError(f"Invalid environment variable name: {key!r}")
+    return key
+
+
+def _parse_override_env_json(raw: str | None) -> dict[str, str]:
+    if raw is None or not raw.strip():
+        return {}
+    obj = cast(object, json.loads(raw))
+    if not isinstance(obj, dict):
+        raise TypeError("RUNDUCT_OVERRIDE_ENV must be a JSON object")
+    env: dict[str, str] = {}
+    for k, v in obj.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            raise TypeError("RUNDUCT_OVERRIDE_ENV must map string keys to string values")
+        env[_assert_env_key(k)] = v
+    return env
+
+
+def _parse_cli_env(items: list[str] | None) -> dict[str, str]:
+    if not items:
+        return {}
+    env: dict[str, str] = {}
+    for item in items:
+        key, sep, val = item.partition("=")
+        if not sep:
+            raise ValueError(f"Invalid --env entry (expected KEY=VALUE): {item!r}")
+        env[_assert_env_key(key)] = val
+    return env
+
+
+def _resolve_override_str(cli_val: str | None, env_name: str) -> str | None:
+    if cli_val is not None:
+        return cli_val
+    if (raw := os.getenv(env_name)) is not None and (v := raw.strip()):
+        return v
+    return None
 
 
 def _emit(data: JSON) -> None:
@@ -98,6 +140,17 @@ def main() -> None:
         metavar="RUN_ID",
         help="dag only: resume from a previous run_id (or 'latest')",
     )
+    s.add_argument(
+        "--step",
+        metavar="STEP",
+        help="simple/dag only: execute a single step in isolation",
+    )
+    s.add_argument(
+        "--env",
+        action="append",
+        metavar="KEY=VALUE",
+        help="Inject runtime environment variable (repeatable)",
+    )
 
     s = sub.add_parser("runs", help="List historical runs of a pipeline")
     s.add_argument("pipeline_dir", help="Pipeline directory path or <type>@<name> ID")
@@ -123,19 +176,41 @@ def main() -> None:
 
         case "run":
             spec = scan_pipeline(Path(args.pipeline_dir))
+            resume = _resolve_override_str(args.resume, "RUNDUCT_OVERRIDE_RESUME")
+            step = _resolve_override_str(args.step, "RUNDUCT_OVERRIDE_STEP")
+            override_env = {
+                **_parse_override_env_json(os.getenv("RUNDUCT_OVERRIDE_ENV")),
+                **_parse_cli_env(args.env),
+            } or None
+
             match spec.kind:
                 case PipelineKind.SIMPLE:
-                    if args.resume is not None:
+                    if resume is not None:
                         raise ValueError("simple pipelines do not support --resume")
-                    status = run_simple(spec, json_stream=args.json).status
+                    status = run_simple(
+                        spec,
+                        json_stream=args.json,
+                        step=step,
+                        override_env=override_env,
+                    ).status
                 case PipelineKind.DAG:
                     status = run_dag(
-                        spec, json_stream=args.json, resume_from=args.resume
+                        spec,
+                        json_stream=args.json,
+                        resume_from=resume,
+                        step=step,
+                        override_env=override_env,
                     ).status
                 case PipelineKind.STREAM:
-                    if args.resume is not None:
+                    if resume is not None:
                         raise ValueError("stream pipelines do not support --resume")
-                    status = run_stream(spec, json_stream=args.json).status
+                    if step is not None:
+                        raise ValueError("stream pipelines do not support --step")
+                    status = run_stream(
+                        spec,
+                        json_stream=args.json,
+                        override_env=override_env,
+                    ).status
             if status is not RunStatus.SUCCEEDED:
                 sys.exit(1)
 

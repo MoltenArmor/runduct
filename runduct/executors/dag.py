@@ -13,9 +13,11 @@ Contract:
 import graphlib
 import shutil
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 from runduct.models import (
+    JSON,
     Event,
     PipelineKind,
     PipelineSpec,
@@ -79,15 +81,69 @@ def _resolve_reusable(spec: PipelineSpec, prev_run_dir: Path) -> frozenset[str]:
     return frozenset(reusable)
 
 
+def _find_descendants(spec: PipelineSpec, root_step: str) -> frozenset[str]:
+    downstream: dict[str, list[str]] = {}
+    for s in spec.steps:
+        for dep in s.needs:
+            downstream.setdefault(dep, []).append(s.name)
+
+    visited: set[str] = set()
+    queue = [*downstream.get(root_step, ())]
+    while queue:
+        cur = queue.pop()
+        if cur in visited:
+            continue
+        visited.add(cur)
+        queue.extend(downstream.get(cur, ()))
+    return frozenset(visited)
+
+
+def _link_cached_step(
+    step: StepSpec,
+    prev_run_dir: Path,
+    layout: RunLayout,
+    sink: EventSink,
+) -> StepResult:
+    for out in step.outputs:
+        src = (prev_run_dir / "artifacts" / step.name / out).resolve()
+        if src.is_dir():
+            dst = layout.artifact_dir(step.name, out)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.symlink_to(src, target_is_directory=True)
+    sink.emit(Event.STEP_CACHED, step=step.name, from_run=prev_run_dir.name)
+    return StepResult(
+        name=step.name,
+        status=StepStatus.CACHED,
+        exit_code=0,
+        attempts=0,
+        duration=0.0,
+        stdout_file=layout.stdout_file(step.name),
+        stderr_file=layout.stderr_file(step.name),
+    )
+
+
 def run_dag(
     spec: PipelineSpec,
     *,
     state_root: Path | None = None,
     json_stream: bool = False,
     resume_from: str | None = None,
+    step: str | None = None,
+    override_env: Mapping[str, str] | None = None,
 ) -> RunResult:
     if spec.kind is not PipelineKind.DAG:
         raise ValueError(f"run_dag requires a dag pipeline, got: {spec.kind}")
+
+    target = spec.step_map.get(step) if step is not None else None
+    if step is not None and target is None:
+        raise ValueError(f"Unknown step {step!r} in pipeline {spec.id!r}")
+
+    if target is not None and target.inputs and resume_from is None:
+        refs = ", ".join(f"{k}<-{v}" for k, v in target.inputs.items())
+        raise ValueError(
+            f"Step {target.name!r} requires upstream inputs ({refs}); "
+            "pass --resume <run_id|latest>"
+        )
 
     prev_run_dir = (
         resolve_run(spec.id, resume_from, state_root=state_root)
@@ -100,53 +156,75 @@ def run_dag(
         else frozenset()
     )
 
+    if target is not None and target.inputs and prev_run_dir is not None:
+        prev_statuses = load_statuses(prev_run_dir)
+        missing = [
+            f"{port}<-{ref}"
+            for port, ref in target.inputs.items()
+            if prev_statuses.get(ref.step) not in OK_STATUSES
+            or not (prev_run_dir / "artifacts" / ref.step / ref.output).is_dir()
+        ]
+        if missing:
+            raise ValueError(
+                f"Cannot run step {target.name!r} from run {prev_run_dir.name!r}: "
+                f"missing upstream artifacts ({', '.join(missing)})"
+            )
+
     layout = setup_run(spec, state_root=state_root)
     layout.artifacts_dir.mkdir(parents=True, exist_ok=True)
 
     t0 = time.monotonic()
 
     with EventSink(layout, json_stream=json_stream) as sink:
-        def run(step: StepSpec) -> StepResult:
-            if prev_run_dir is not None and step.name in reusable:
-                for out in step.outputs:
-                    src = (prev_run_dir / "artifacts" / step.name / out).resolve()
-                    dst = layout.artifact_dir(step.name, out)
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    dst.symlink_to(src, target_is_directory=True)
-                sink.emit(Event.STEP_CACHED, step=step.name, from_run=prev_run_dir.name)
-                return StepResult(
-                    name=step.name,
-                    status=StepStatus.CACHED,
-                    exit_code=0,
-                    attempts=0,
-                    duration=0.0,
-                    stdout_file=layout.stdout_file(step.name),
-                    stderr_file=layout.stderr_file(step.name),
-                )
-
-            out_dirs = tuple(layout.artifact_dir(step.name, out) for out in step.outputs)
+        def execute(s: StepSpec) -> StepResult:
+            out_dirs = tuple(layout.artifact_dir(s.name, out) for out in s.outputs)
 
             def clean_outputs(_: int) -> None:
                 for d in out_dirs:
                     _clean_dir(d)
 
             return run_step(
-                step,
+                s,
                 spec,
                 layout,
                 sink,
-                extra_env=_generate_artifact_env(step, layout),
+                override_env=override_env,
+                extra_env=_generate_artifact_env(s, layout),
                 before_attempt=clean_outputs,
             )
 
-        sink.emit(
-            Event.RUN_STARTED,
-            pipeline_id=spec.id,
-            kind=str(spec.kind),
-            run_dir=str(layout.run_dir),
-            resume_from=prev_run_dir.name if prev_run_dir is not None else None,
-        )
-        steps = schedule(spec, run, layout, sink)
+        started_fields: dict[str, JSON] = {
+            "pipeline_id": spec.id,
+            "kind": str(spec.kind),
+            "run_dir": str(layout.run_dir),
+            "resume_from": prev_run_dir.name if prev_run_dir is not None else None,
+        }
+        if step is not None:
+            started_fields["step"] = step
+        if override_env:
+            started_fields["env_keys"] = [*sorted(override_env)]
+        sink.emit(Event.RUN_STARTED, **started_fields)
+
+        if target is not None:
+            results: list[StepResult] = []
+            if prev_run_dir is not None:
+                excluded = {target.name} | _find_descendants(spec, target.name)
+                preserved = (
+                    reusable | {ref.step for ref in target.inputs.values()}
+                ) - excluded
+                for s in spec.steps:
+                    if s.name in preserved:
+                        results.append(_link_cached_step(s, prev_run_dir, layout, sink))
+            results.append(execute(target))
+            steps = tuple(results)
+        else:
+            def run(s: StepSpec) -> StepResult:
+                if prev_run_dir is not None and s.name in reusable:
+                    return _link_cached_step(s, prev_run_dir, layout, sink)
+                return execute(s)
+
+            steps = schedule(spec, run, layout, sink)
+
         duration = time.monotonic() - t0
         status = (
             RunStatus.SUCCEEDED

@@ -3,6 +3,7 @@
 
 import json
 import os
+import secrets
 import subprocess
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -189,6 +190,88 @@ def fetch_unit_state(unit: str) -> UnitState:
         exit_status=_non_empty(props.get("ExecMainStatus")),
         description=_non_empty(props.get("Description")),
     )
+
+
+def parse_env_json(raw: str | None) -> dict[str, str]:
+    """Parse optional JSON object `{KEY: VALUE}` from the WebUI Env textarea."""
+    if raw is None or not raw.strip():
+        return {}
+    try:
+        obj = cast(object, json.loads(raw))
+    except ValueError as exc:
+        raise ValueError(f"Invalid Env JSON: {exc}") from exc
+    if not isinstance(obj, dict):
+        raise TypeError('Env must be a JSON object, e.g. {"KEY": "VALUE"}')
+    env: dict[str, str] = {}
+    for k, v in obj.items():
+        if not isinstance(k, str) or not k or "=" in k or "\0" in k:
+            raise ValueError(f"Invalid environment variable name: {k!r}")
+        if not isinstance(v, str):
+            raise TypeError(
+                f"Env value for {k!r} must be a string, got {type(v).__name__}"
+            )
+        env[k] = v
+    return env
+
+
+def _quote_env_value(value: str) -> str:
+    escaped = (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+    )
+    return f'"{escaped}"'
+
+
+def clear_override_env(env_dir: Path, pipeline_id: str) -> None:
+    """Remove any pending one-shot override env file for a pipeline."""
+    try:
+        (env_dir / f"override-{pipeline_id}.env").unlink()
+    except FileNotFoundError:
+        pass
+
+
+def write_override_env(
+    env_dir: Path,
+    pipeline_id: str,
+    *,
+    step: str | None = None,
+    resume: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> Path | None:
+    """Atomically write 0600 `/run/runduct/envs/override-<id>.env` for systemd EnvironmentFile."""
+    lines: list[str] = []
+    if step is not None:
+        lines.append(f"RUNDUCT_OVERRIDE_STEP={_quote_env_value(step)}")
+    if resume is not None:
+        lines.append(f"RUNDUCT_OVERRIDE_RESUME={_quote_env_value(resume)}")
+    if env:
+        encoded = json.dumps(dict(env), ensure_ascii=True)
+        lines.append(f"RUNDUCT_OVERRIDE_ENV={_quote_env_value(encoded)}")
+
+    if not lines:
+        clear_override_env(env_dir, pipeline_id)
+        return None
+
+    env_dir.mkdir(parents=True, exist_ok=True)
+    target = env_dir / f"override-{pipeline_id}.env"
+    tmp = env_dir / f".override-{pipeline_id}.{secrets.token_hex(4)}.tmp"
+    content = ("\n".join(lines) + "\n").encode("utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, content)
+    except BaseException:
+        os.close(fd)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    else:
+        os.close(fd)
+    os.replace(tmp, target)
+    return target
 
 
 def run_unit_action(unit: str, action: UnitAction) -> None:

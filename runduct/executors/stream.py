@@ -17,13 +17,14 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from pathlib import Path
 from typing import IO, Any
 
 from runduct.models import (
+    JSON,
     ArtifactRef,
     Event,
     PipelineKind,
@@ -117,6 +118,7 @@ def run_stream(
     *,
     state_root: Path | None = None,
     json_stream: bool = False,
+    override_env: Mapping[str, str] | None = None,
 ) -> RunResult:
     if spec.kind is not PipelineKind.STREAM:
         raise ValueError(f"run_stream requires a stream pipeline, got: {spec.kind}")
@@ -128,12 +130,14 @@ def run_stream(
     step_to_proc: dict[str, subprocess.Popen[bytes]] = {}
 
     with EventSink(layout, json_stream=json_stream) as sink:
-        sink.emit(
-            Event.RUN_STARTED,
-            pipeline_id=spec.id,
-            kind=str(spec.kind),
-            run_dir=str(layout.run_dir),
-        )
+        started_fields: dict[str, JSON] = {
+            "pipeline_id": spec.id,
+            "kind": str(spec.kind),
+            "run_dir": str(layout.run_dir),
+        }
+        if override_env:
+            started_fields["env_keys"] = [*sorted(override_env)]
+        sink.emit(Event.RUN_STARTED, **started_fields)
 
         try:
             with ExitStack() as stack:
@@ -160,6 +164,7 @@ def run_stream(
                             step,
                             spec,
                             layout,
+                            override_env=override_env,
                             extra_env=_generate_pipe_env(step, ref_to_fifo),
                         ),
                         stdin=stdin_target,

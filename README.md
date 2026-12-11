@@ -64,7 +64,7 @@ steps:
 
 ## Environment
 
-Steps inherit only a minimal host baseline (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `TZ`, `TERM`). Pipeline and step `env` lists are evaluated in order (`str` forwards from host without persisting its value; `{KEY: value}` sets a literal value), followed by `RUNDUCT_*`.
+Steps inherit only a minimal host baseline (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `TZ`, `TERM`). Pipeline and step `env` lists are evaluated in order (`str` forwards from host without persisting its value; `{KEY: value}` sets a literal value), followed by CLI `--env KEY=VALUE` runtime overrides (only injected key names are logged in `events.jsonl`; values are never persisted), and finally `RUNDUCT_*`.
 
 All steps receive `RUNDUCT_PIPELINE`, `RUNDUCT_RUN_ID`, `RUNDUCT_STEP`, `RUNDUCT_RUN_DIR`. Port names are uppercased with `-` -> `_`:
 
@@ -78,9 +78,12 @@ Every subcommand supports `--json` (`run --json` streams JSON Lines).
 ```bash
 runduct list [root] [--json]
 runduct inspect <pipeline_dir> [--json]
-runduct run <pipeline_dir> [--json] [--resume <run_id|latest>]
+runduct run <pipeline_dir> [--json] [--resume <run_id|latest>] [--step STEP] [--env KEY=VALUE ...]
 runduct runs <pipeline_dir | type@name> [--json]
 ```
+
+- `--step STEP` (`simple` / `dag` only): execute a single step in isolation. On `dag`, steps with upstream `inputs` require `--resume <run_id|latest>`; unaffected reusable steps are symlinked as `cached` while descendants of `STEP` are invalidated.
+- `--env KEY=VALUE` (repeatable): inject runtime environment overrides without declaring them in `pipeline.yaml`. Applies to the target `--step` or the entire pipeline.
 
 ## State
 
@@ -135,6 +138,8 @@ sudo systemctl enable --now runduct-web.service
 Run history lookup in `runduct-web` targets systemd-managed private state only (`RUNDUCT_STATE=<state_base>/<pipeline_id>`, defaulting to `/var/lib/runduct/<id>` which symlinks to `/var/lib/private/runduct/<id>`, read read-only via `CAP_DAC_READ_SEARCH`).
 
 Runs executed directly via CLI use `/var/lib/runduct` (root) or `~/.local/state/runduct` (non-root) and will not appear in the WebUI unless invoked with `RUNDUCT_STATE=/var/lib/runduct/<id>`.
+
+Runtime overrides from the WebUI (the collapsible **Env** JSON box and per-step **Run** buttons on `simple`/`dag` cards) pass one-shot `RUNDUCT_OVERRIDE_{STEP,RESUME,ENV}` variables via a `0600` file under `/run/runduct/envs/override-<id>.env` (`EnvironmentFile=-` in the systemd templates, cleaned up automatically on exit by `ExecStopPost=+-rm -f`).
 
 ## Tips
 

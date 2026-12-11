@@ -4,6 +4,7 @@
 import argparse
 import os
 from pathlib import Path
+from urllib.parse import parse_qs
 
 from ludic.catalog.messages import MessageDanger, Title
 from ludic.web import LudicApp, LudicResponse, Request
@@ -20,14 +21,17 @@ from runduct_web.components import (
 )
 from runduct_web.models import PipelineView, RunView, UnitAction, WebConfig
 from runduct_web.sources import (
+    clear_override_env,
     fetch_journal,
     fetch_pipelines,
     fetch_runs,
     fetch_unit_state,
     fetch_unit_states,
     load_step_statuses,
+    parse_env_json,
     read_step_logs,
     run_unit_action,
+    write_override_env,
 )
 
 
@@ -42,6 +46,12 @@ def _query_param(request: Request, name: str) -> str | None:
     if (raw := request.query_params.get(name)) is None:
         return None
     return v if (v := raw.strip()) else None
+
+
+async def _read_env_json(request: Request) -> str | None:
+    body = (await request.body()).decode("utf-8", errors="replace")
+    form = parse_qs(body, keep_blank_values=True)
+    return vals[0] if (vals := form.get("env_json")) else None
 
 
 def _select_run(
@@ -222,7 +232,8 @@ def create_app(cfg: WebConfig) -> LudicApp:
         return _build_status_update(cfg, pipelines, pipeline)
 
     @app.post("/pipelines/{pipeline_id}/{action}")
-    def pipeline_action(
+    async def pipeline_action(
+        request: Request,
         pipeline_id: str,
         action: str,
     ) -> StatusUpdate | LudicResponse:
@@ -237,11 +248,110 @@ def create_app(cfg: WebConfig) -> LudicApp:
                 status_code=400,
             )
 
+        wrote_override = False
+        if unit_action in (UnitAction.START, UnitAction.RESTART):
+            try:
+                env = parse_env_json(await _read_env_json(request))
+            except (ValueError, TypeError) as exc:
+                return _build_status_update(
+                    cfg, pipelines, pipeline, action_error=str(exc)
+                )
+            if unit_action is UnitAction.START and fetch_unit_state(pipeline.unit).is_busy:
+                return _build_status_update(
+                    cfg,
+                    pipelines,
+                    pipeline,
+                    action_error=f"Unit {pipeline.unit} is already running",
+                )
+            try:
+                wrote_override = (
+                    write_override_env(cfg.env_dir, pipeline.id, env=env) is not None
+                )
+            except OSError as exc:
+                return _build_status_update(
+                    cfg, pipelines, pipeline, action_error=str(exc)
+                )
+
         error: str | None = None
         try:
             run_unit_action(pipeline.unit, unit_action)
         except RuntimeError as exc:
             error = str(exc)
+            if wrote_override:
+                clear_override_env(cfg.env_dir, pipeline.id)
+        return _build_status_update(
+            cfg,
+            pipelines,
+            pipeline,
+            action_error=error,
+            force_poll=(error is None),
+            wake_journal=(error is None),
+        )
+
+    @app.post("/pipelines/{pipeline_id}/steps/{step}/run")
+    async def step_run(
+        request: Request,
+        pipeline_id: str,
+        step: str,
+    ) -> StatusUpdate | LudicResponse:
+        pipelines, pipeline = _lookup_pipeline(cfg, pipeline_id)
+        if pipeline is None:
+            return _not_found(f"Unknown pipeline: {pipeline_id}")
+        if (step_view := pipeline.step_map.get(step)) is None:
+            return _not_found(f"Unknown step {step!r} on pipeline {pipeline_id!r}")
+        if pipeline.kind == "stream":
+            return LudicResponse(
+                MessageDanger(
+                    Title("Invalid action"),
+                    "stream pipelines do not support single-step execution",
+                ),
+                status_code=400,
+            )
+
+        state = fetch_unit_state(pipeline.unit)
+        if state.is_busy:
+            return _build_status_update(
+                cfg,
+                pipelines,
+                pipeline,
+                action_error=f"Cannot run step {step!r} while {pipeline.unit} is {state.active}",
+            )
+
+        try:
+            env = parse_env_json(await _read_env_json(request))
+        except (ValueError, TypeError) as exc:
+            return _build_status_update(
+                cfg, pipelines, pipeline, action_error=str(exc)
+            )
+
+        resume = _query_param(request, "run_id") if pipeline.kind == "dag" else None
+        if pipeline.kind == "dag" and step_view.inputs and resume is None:
+            return _build_status_update(
+                cfg,
+                pipelines,
+                pipeline,
+                action_error=f"Step {step!r} requires upstream inputs; select a previous run first",
+            )
+
+        try:
+            write_override_env(
+                cfg.env_dir,
+                pipeline.id,
+                step=step,
+                resume=resume,
+                env=env,
+            )
+        except OSError as exc:
+            return _build_status_update(
+                cfg, pipelines, pipeline, action_error=str(exc)
+            )
+
+        error: str | None = None
+        try:
+            run_unit_action(pipeline.unit, UnitAction.START)
+        except RuntimeError as exc:
+            error = str(exc)
+            clear_override_env(cfg.env_dir, pipeline.id)
         return _build_status_update(
             cfg,
             pipelines,
@@ -337,6 +447,11 @@ def main() -> None:
         help="Base directory of per-pipeline state dirs (default: /var/lib/runduct)",
     )
     parser.add_argument(
+        "--env-dir",
+        default=os.getenv("RUNDUCT_ENV_DIR") or "/run/runduct/envs",
+        help="Directory for one-shot systemd override env files (default: /run/runduct/envs)",
+    )
+    parser.add_argument(
         "--host",
         default=os.getenv("RUNDUCT_WEB_HOST") or "127.0.0.1",
         help="Bind host (default: 127.0.0.1)",
@@ -361,6 +476,7 @@ def main() -> None:
         pipelines_dir=pipelines_dir,
         runduct_bin=args.runduct_bin,
         state_base=Path(args.state_base).expanduser().resolve(),
+        env_dir=Path(args.env_dir).expanduser().resolve(),
     )
     uvicorn.run(create_app(cfg), host=args.host, port=args.port)
 

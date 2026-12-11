@@ -45,8 +45,12 @@ def _format_human(event: Event, fields: Mapping[str, JSON]) -> str:
     ts = str(fields["ts"])[11:19]
     match event:
         case Event.RUN_STARTED:
-            resume = f", resume={r}" if (r := fields.get("resume_from")) else ""
-            return f"[{ts}] RUN   {fields['pipeline_id']} (run_id={fields['run_id']}{resume})"
+            parts = [f"run_id={fields['run_id']}"]
+            if s := fields.get("step"):
+                parts.append(f"step={s}")
+            if r := fields.get("resume_from"):
+                parts.append(f"resume={r}")
+            return f"[{ts}] RUN   {fields['pipeline_id']} ({', '.join(parts)})"
         case Event.STEP_STARTED:
             suffix = f" (attempt {a})" if (a := fields.get("attempt", 1)) != 1 else ""
             return f"[{ts}] START {fields['step']}{suffix}"
@@ -136,6 +140,7 @@ def generate_step_env(
     spec: PipelineSpec,
     layout: RunLayout,
     *,
+    override_env: Mapping[str, str] | None = None,
     extra_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     env = {k: v for k in BASE_ENV_KEYS if (v := os.getenv(k)) is not None}
@@ -148,6 +153,7 @@ def generate_step_env(
                 env[key] = val
     return {
         **env,
+        **(override_env if override_env is not None else {}),
         **(extra_env if extra_env is not None else {}),
         "RUNDUCT_PIPELINE": spec.id,
         "RUNDUCT_RUN_ID": layout.run_id,
@@ -162,12 +168,15 @@ def run_step(
     layout: RunLayout,
     sink: EventSink,
     *,
+    override_env: Mapping[str, str] | None = None,
     extra_env: Mapping[str, str] | None = None,
     before_attempt: Callable[[int], None] | None = None,
 ) -> StepResult:
     stdout_file = layout.stdout_file(step.name)
     stderr_file = layout.stderr_file(step.name)
-    env = generate_step_env(step, spec, layout, extra_env=extra_env)
+    env = generate_step_env(
+        step, spec, layout, override_env=override_env, extra_env=extra_env
+    )
 
     t0 = time.monotonic()
 

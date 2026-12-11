@@ -19,6 +19,9 @@ Type=exec
 ExecStart=/path-to/runduct-web /path-to/pipelines --runduct-bin /path-to/runduct --host 127.0.0.1 --port 8000
 Restart=on-failure
 RestartSec=5s
+RuntimeDirectory=runduct/envs
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 
 # Read-only filesystem; only retain CAP_DAC_READ_SEARCH to read 0700 DynamicUser step logs
 ProtectSystem=strict
