@@ -264,16 +264,14 @@ def write_override_env(
     content = ("\n".join(lines) + "\n").encode("utf-8")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        os.write(fd, content)
+        with os.fdopen(fd, "wb") as fp:
+            fp.write(content)
     except BaseException:
-        os.close(fd)
         try:
             tmp.unlink()
         except OSError:
             pass
         raise
-    else:
-        os.close(fd)
     os.replace(tmp, target)
     return target
 
@@ -358,11 +356,11 @@ def load_step_statuses(run_dir: Path) -> Mapping[str, str]:
 
 
 def _read_tail(path: Path, max_bytes: int) -> tuple[str, bool]:
-    size = path.stat().st_size
-    truncated = size > max_bytes
     with open(path, "rb") as fp:
-        if truncated:
-            fp.seek(-max_bytes, os.SEEK_END)
+        fp.seek(0, os.SEEK_END)
+        size = fp.tell()
+        truncated = size > max_bytes
+        fp.seek(size - max_bytes if truncated else 0)
         data = fp.read()
     return data.decode("utf-8", errors="replace"), truncated
 

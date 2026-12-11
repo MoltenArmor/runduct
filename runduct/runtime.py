@@ -9,7 +9,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 from typing import IO, Self
@@ -118,24 +118,38 @@ class EventSink:
                 sys.stderr.flush()
 
 
-def killpg(proc: subprocess.Popen[bytes]) -> None:
-    if proc.poll() is not None:
+def killpg_many(
+    procs: Iterable[subprocess.Popen[bytes]],
+    *,
+    grace: float = 3.0,
+) -> None:
+    """Send SIGTERM to live process groups, then SIGKILL survivors after a shared grace window."""
+    live = [proc for proc in procs if proc.poll() is None]
+    if not live:
         return
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        return
-    try:
-        proc.wait(timeout=3.0)
-    except subprocess.TimeoutExpired:
+    for proc in live:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.killpg(proc.pid, signal.SIGTERM)
         except (ProcessLookupError, PermissionError):
             pass
-        proc.wait()
+
+    deadline = time.monotonic() + grace
+    for proc in live:
+        try:
+            proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            proc.wait()
 
 
-def generate_step_env(
+def killpg(proc: subprocess.Popen[bytes], *, grace: float = 3.0) -> None:
+    killpg_many((proc,), grace=grace)
+
+
+def build_step_env(
     step: StepSpec,
     spec: PipelineSpec,
     layout: RunLayout,
@@ -174,7 +188,7 @@ def run_step(
 ) -> StepResult:
     stdout_file = layout.stdout_file(step.name)
     stderr_file = layout.stderr_file(step.name)
-    env = generate_step_env(
+    env = build_step_env(
         step, spec, layout, override_env=override_env, extra_env=extra_env
     )
 

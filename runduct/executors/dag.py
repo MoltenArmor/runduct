@@ -13,6 +13,7 @@ Contract:
 import graphlib
 import shutil
 import time
+from collections import defaultdict
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -44,7 +45,7 @@ def _clean_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
-def _generate_artifact_env(step: StepSpec, layout: RunLayout) -> dict[str, str]:
+def _build_artifact_env(step: StepSpec, layout: RunLayout) -> dict[str, str]:
     env: dict[str, str] = {}
     for port, ref in step.inputs.items():
         path = str(layout.artifact_dir(ref.step, ref.output))
@@ -59,8 +60,11 @@ def _generate_artifact_env(step: StepSpec, layout: RunLayout) -> dict[str, str]:
     return env
 
 
-def _resolve_reusable(spec: PipelineSpec, prev_run_dir: Path) -> frozenset[str]:
-    step_to_status = load_statuses(prev_run_dir)
+def _resolve_reusable(
+    spec: PipelineSpec,
+    prev_run_dir: Path,
+    step_to_status: Mapping[str, StepStatus],
+) -> frozenset[str]:
     step_map = spec.step_map
     reusable: set[str] = set()
 
@@ -82,19 +86,19 @@ def _resolve_reusable(spec: PipelineSpec, prev_run_dir: Path) -> frozenset[str]:
 
 
 def _find_descendants(spec: PipelineSpec, root_step: str) -> frozenset[str]:
-    downstream: dict[str, list[str]] = {}
+    downstream: defaultdict[str, list[str]] = defaultdict(list)
     for s in spec.steps:
         for dep in s.needs:
-            downstream.setdefault(dep, []).append(s.name)
+            downstream[dep].append(s.name)
 
     visited: set[str] = set()
-    queue = [*downstream.get(root_step, ())]
-    while queue:
-        cur = queue.pop()
+    stack = [*downstream.get(root_step, ())]
+    while stack:
+        cur = stack.pop()
         if cur in visited:
             continue
         visited.add(cur)
-        queue.extend(downstream.get(cur, ()))
+        stack.extend(downstream.get(cur, ()))
     return frozenset(visited)
 
 
@@ -150,14 +154,14 @@ def run_dag(
         if resume_from is not None
         else None
     )
+    prev_statuses = load_statuses(prev_run_dir) if prev_run_dir is not None else {}
     reusable = (
-        _resolve_reusable(spec, prev_run_dir)
+        _resolve_reusable(spec, prev_run_dir, prev_statuses)
         if prev_run_dir is not None
         else frozenset()
     )
 
     if target is not None and target.inputs and prev_run_dir is not None:
-        prev_statuses = load_statuses(prev_run_dir)
         missing = [
             f"{port}<-{ref}"
             for port, ref in target.inputs.items()
@@ -189,7 +193,7 @@ def run_dag(
                 layout,
                 sink,
                 override_env=override_env,
-                extra_env=_generate_artifact_env(s, layout),
+                extra_env=_build_artifact_env(s, layout),
                 before_attempt=clean_outputs,
             )
 
@@ -206,17 +210,20 @@ def run_dag(
         sink.emit(Event.RUN_STARTED, **started_fields)
 
         if target is not None:
-            results: list[StepResult] = []
-            if prev_run_dir is not None:
-                excluded = {target.name} | _find_descendants(spec, target.name)
-                preserved = (
-                    reusable | {ref.step for ref in target.inputs.values()}
-                ) - excluded
-                for s in spec.steps:
-                    if s.name in preserved:
-                        results.append(_link_cached_step(s, prev_run_dir, layout, sink))
-            results.append(execute(target))
-            steps = tuple(results)
+            preserved = (
+                (reusable | {ref.step for ref in target.inputs.values()})
+                - ({target.name} | _find_descendants(spec, target.name))
+                if prev_run_dir is not None
+                else frozenset()
+            )
+            steps = (
+                *(
+                    _link_cached_step(s, prev_run_dir, layout, sink)
+                    for s in spec.steps
+                    if prev_run_dir is not None and s.name in preserved
+                ),
+                execute(target),
+            )
         else:
             def run(s: StepSpec) -> StepResult:
                 if prev_run_dir is not None and s.name in reusable:

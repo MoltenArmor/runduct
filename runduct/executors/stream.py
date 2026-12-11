@@ -35,7 +35,7 @@ from runduct.models import (
     StepSpec,
     StepStatus,
 )
-from runduct.runtime import EventSink, generate_step_env, killpg
+from runduct.runtime import EventSink, build_step_env, killpg, killpg_many
 from runduct.state import RunLayout, setup_run
 
 
@@ -43,7 +43,7 @@ class _StopStream(BaseException):
     """Raised on main-thread SIGINT/SIGTERM to wake waiting and stop peers."""
 
 
-def _generate_pipe_env(
+def _build_pipe_env(
     step: StepSpec,
     ref_to_fifo: dict[ArtifactRef, Path],
 ) -> dict[str, str]:
@@ -87,30 +87,14 @@ def _setup_channels(
 
 
 def _kill_peers(
-    step_to_proc: dict[str, subprocess.Popen[bytes]],
+    step_to_proc: Mapping[str, subprocess.Popen[bytes]],
     *,
     exclude: Iterable[str] = (),
 ) -> None:
     excluded = frozenset(exclude)
-    live = [
-        proc
-        for name, proc in step_to_proc.items()
-        if name not in excluded and proc.poll() is None
-    ]
-    for proc in live:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            pass
-    for proc in live:
-        try:
-            proc.wait(timeout=3.0)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-            proc.wait()
+    killpg_many(
+        proc for name, proc in step_to_proc.items() if name not in excluded
+    )
 
 
 def run_stream(
@@ -160,12 +144,12 @@ def run_stream(
                     step_to_proc[step.name] = subprocess.Popen(
                         [str(step.entry)],
                         cwd=step.root,
-                        env=generate_step_env(
+                        env=build_step_env(
                             step,
                             spec,
                             layout,
                             override_env=override_env,
-                            extra_env=_generate_pipe_env(step, ref_to_fifo),
+                            extra_env=_build_pipe_env(step, ref_to_fifo),
                         ),
                         stdin=stdin_target,
                         stdout=stdout_target,

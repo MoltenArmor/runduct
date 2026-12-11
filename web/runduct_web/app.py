@@ -63,14 +63,11 @@ def _select_run(
     if not runs:
         return None
     if requested_id is not None:
-        for run in runs:
-            if run.run_id == requested_id:
-                return run
-        return None
+        return next((r for r in runs if r.run_id == requested_id), None)
     return runs[0]
 
 
-def _lookup_pipeline(
+def _fetch_pipeline(
     cfg: WebConfig,
     pipeline_id: str,
 ) -> tuple[tuple[PipelineView, ...], PipelineView | None]:
@@ -179,7 +176,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         request: Request,
         pipeline_id: str,
     ) -> Page | PipelineDetail | LudicResponse:
-        pipelines, pipeline = _lookup_pipeline(cfg, pipeline_id)
+        pipelines, pipeline = _fetch_pipeline(cfg, pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
 
@@ -234,7 +231,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         request: Request,
         pipeline_id: str,
     ) -> StatusUpdate | LudicResponse:
-        pipelines, pipeline = _lookup_pipeline(cfg, pipeline_id)
+        pipelines, pipeline = _fetch_pipeline(cfg, pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
         return _build_status_update(
@@ -250,7 +247,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         pipeline_id: str,
         action: str,
     ) -> StatusUpdate | LudicResponse:
-        pipelines, pipeline = _lookup_pipeline(cfg, pipeline_id)
+        pipelines, pipeline = _fetch_pipeline(cfg, pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
         try:
@@ -310,7 +307,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         pipeline_id: str,
         step: str,
     ) -> StatusUpdate | LudicResponse:
-        pipelines, pipeline = _lookup_pipeline(cfg, pipeline_id)
+        pipelines, pipeline = _fetch_pipeline(cfg, pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
         if (step_view := pipeline.step_map.get(step)) is None:
@@ -384,7 +381,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         pipeline_id: str,
         step: str,
     ) -> StepLogsPanel | LudicResponse:
-        _, pipeline = _lookup_pipeline(cfg, pipeline_id)
+        _, pipeline = _fetch_pipeline(cfg, pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
         if step not in pipeline.step_map:
@@ -415,7 +412,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         pipeline_id: str,
         step: str,
     ) -> StepScriptContent | LudicResponse:
-        _, pipeline = _lookup_pipeline(cfg, pipeline_id)
+        _, pipeline = _fetch_pipeline(cfg, pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
         if (step_view := pipeline.step_map.get(step)) is None:
@@ -429,7 +426,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         request: Request,
         pipeline_id: str,
     ) -> JournalPanel | JournalPollResult | LudicResponse:
-        _, pipeline = _lookup_pipeline(cfg, pipeline_id)
+        _, pipeline = _fetch_pipeline(cfg, pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
 
