@@ -280,6 +280,7 @@ class EnvDialog(Component[NoChildren, Attrs]):
             id="env-dialog",
             attrs={"popover": "auto"},
             classes=["box"],
+            style={"margin": "auto"},
         )
 
 
