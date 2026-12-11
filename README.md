@@ -132,6 +132,24 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now runduct-web.service
 ```
 
-Run history lookup in `runduct-web` targets systemd-managed private state only (`RUNDUCT_STATE=<state_base>/<pipeline_id>`, defaulting to `/var/lib/runduct/<id>` which symlinks to `/var/lib/private/runduct/<id>`, read read-only via `CAP_DAC_READ_SEARCH`). Runs executed directly via CLI use `/var/lib/runduct` (root) or `~/.local/state/runduct` (non-root) and will not appear in the WebUI unless invoked with `RUNDUCT_STATE=/var/lib/runduct/<id>`.
+Run history lookup in `runduct-web` targets systemd-managed private state only (`RUNDUCT_STATE=<state_base>/<pipeline_id>`, defaulting to `/var/lib/runduct/<id>` which symlinks to `/var/lib/private/runduct/<id>`, read read-only via `CAP_DAC_READ_SEARCH`).
+
+Runs executed directly via CLI use `/var/lib/runduct` (root) or `~/.local/state/runduct` (non-root) and will not appear in the WebUI unless invoked with `RUNDUCT_STATE=/var/lib/runduct/<id>`.
+
+## Tips
+
+### Auto-prune old runs via systemd drop-in
+
+`runduct` keeps historical runs under `runs/<id>/<run_id>` by default. To automatically retain only the most recent runs (e.g., keep the 3 latest previous runs before each execution), add a drop-in with `sudo systemctl edit runduct@<id>.service` (or `runduct@.service` to apply globally):
+
+```ini
+[Service]
+ExecStartPre=-|ls -1t "%S/runduct/%i/runs/%i" | tail -n +4 | xargs -r -I {} rm -rf -- "%S/runduct/%i/runs/%i/{}"
+```
+
+- Leading `-` ignores non-zero exit status on the very first run before `runs/%i` exists.
+- Leading `|` (systemd `>= 258`) invokes the command via the system shell (`-c`); on older systemd versions, wrap the command in `/bin/sh -c '...'`.
+- Adjust `tail -n +4` (`+N` keeps `N - 1` previous runs) as needed; if you rely on `--resume`, keep at least 1 previous run.
+
 
 
