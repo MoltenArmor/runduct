@@ -5,21 +5,18 @@ import argparse
 import os
 from pathlib import Path
 
-from ludic.base import BaseElement
 from ludic.catalog.messages import MessageDanger, Title
-from ludic.catalog.pages import HtmlPage
-from ludic.html import div
 from ludic.web import LudicApp, LudicResponse, Request
 
 from runduct_web.components import (
-    render_empty_main,
-    render_journal_panel,
-    render_journal_poll,
-    render_page,
-    render_pipeline_detail,
-    render_status_panel,
-    render_step_logs,
-    render_unit_list,
+    EmptyMain,
+    JournalPanel,
+    JournalPollResult,
+    Page,
+    PipelineDetail,
+    StatusPanel,
+    StepLogsPanel,
+    UnitList,
 )
 from runduct_web.models import PipelineView, RunView, UnitAction, WebConfig
 from runduct_web.sources import (
@@ -41,13 +38,19 @@ def _is_fragment_request(request: Request) -> bool:
     )
 
 
+def _query_param(request: Request, name: str) -> str | None:
+    if (raw := request.query_params.get(name)) is None:
+        return None
+    return v if (v := raw.strip()) else None
+
+
 def _select_run(
     runs: tuple[RunView, ...],
     requested_id: str | None,
 ) -> RunView | None:
     if not runs:
         return None
-    if requested_id:
+    if requested_id is not None:
         for run in runs:
             if run.run_id == requested_id:
                 return run
@@ -76,22 +79,22 @@ def create_app(cfg: WebConfig) -> LudicApp:
     app = LudicApp()
 
     @app.get("/")
-    def index() -> HtmlPage:
+    def index() -> Page:
         try:
             pipelines = fetch_pipelines(cfg)
         except (OSError, RuntimeError, ValueError, TypeError) as exc:
-            return render_page(
-                "runduct",
-                render_unit_list((), {}),
-                render_empty_main(str(cfg.pipelines_dir), error=str(exc)),
+            return Page(
+                UnitList(pipelines=(), unit_to_state={}),
+                EmptyMain(pipelines_dir=str(cfg.pipelines_dir), error=str(exc)),
+                title="runduct",
             )
 
         unit_to_state = fetch_unit_states(tuple(p.unit for p in pipelines))
         if not pipelines:
-            return render_page(
-                "runduct",
-                render_unit_list(pipelines, unit_to_state),
-                render_empty_main(str(cfg.pipelines_dir)),
+            return Page(
+                UnitList(pipelines=pipelines, unit_to_state=unit_to_state),
+                EmptyMain(pipelines_dir=str(cfg.pipelines_dir)),
+                title="runduct",
             )
 
         first = pipelines[0]
@@ -100,38 +103,51 @@ def create_app(cfg: WebConfig) -> LudicApp:
         selected_run = runs[0] if runs else None
         statuses = load_step_statuses(selected_run.run_dir) if selected_run else {}
         journal = fetch_journal(first.unit)
-        return render_page(
-            f"{first.id} — runduct",
-            render_unit_list(pipelines, unit_to_state, active_id=first.id),
-            render_pipeline_detail(
-                first, state, runs, selected_run, statuses, None, journal
+        return Page(
+            UnitList(
+                pipelines=pipelines,
+                unit_to_state=unit_to_state,
+                active_id=first.id,
             ),
+            PipelineDetail(
+                pipeline=first,
+                state=state,
+                runs=runs,
+                selected_run=selected_run,
+                step_statuses=statuses,
+                journal=journal,
+            ),
+            title=f"{first.id} — runduct",
         )
 
     @app.get("/partials/units")
-    def partial_units(request: Request) -> BaseElement:
-        active_id = request.query_params.get("active")
+    def partial_units(request: Request) -> UnitList:
+        active_id = _query_param(request, "active")
         pipelines = fetch_pipelines(cfg)
         unit_to_state = fetch_unit_states(tuple(p.unit for p in pipelines))
-        return render_unit_list(pipelines, unit_to_state, active_id=active_id)
+        return UnitList(
+            pipelines=pipelines,
+            unit_to_state=unit_to_state,
+            active_id=active_id,
+        )
 
     @app.get("/pipelines/{pipeline_id}")
     def pipeline_detail(
         request: Request,
         pipeline_id: str,
-    ) -> HtmlPage | BaseElement | LudicResponse:
+    ) -> Page | PipelineDetail | LudicResponse:
         pipelines, pipeline = _lookup_pipeline(cfg, pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
 
         state = fetch_unit_state(pipeline.unit)
         runs = fetch_runs(cfg, pipeline.id)
-        selected_run = _select_run(runs, request.query_params.get("run_id"))
+        selected_run = _select_run(runs, _query_param(request, "run_id"))
         statuses = load_step_statuses(selected_run.run_dir) if selected_run else {}
 
         step_logs = None
         if (
-            (step_name := request.query_params.get("step"))
+            (step_name := _query_param(request, "step")) is not None
             and step_name in pipeline.step_map
             and selected_run is not None
         ):
@@ -142,31 +158,41 @@ def create_app(cfg: WebConfig) -> LudicApp:
             )
 
         journal = fetch_journal(pipeline.unit)
-        detail = render_pipeline_detail(
-            pipeline, state, runs, selected_run, statuses, step_logs, journal
+        detail = PipelineDetail(
+            pipeline=pipeline,
+            state=state,
+            runs=runs,
+            selected_run=selected_run,
+            step_statuses=statuses,
+            step_logs=step_logs,
+            journal=journal,
         )
         if _is_fragment_request(request):
             return detail
 
         unit_to_state = fetch_unit_states(tuple(p.unit for p in pipelines))
-        return render_page(
-            f"{pipeline.id} — runduct",
-            render_unit_list(pipelines, unit_to_state, active_id=pipeline.id),
+        return Page(
+            UnitList(
+                pipelines=pipelines,
+                unit_to_state=unit_to_state,
+                active_id=pipeline.id,
+            ),
             detail,
+            title=f"{pipeline.id} — runduct",
         )
 
     @app.get("/pipelines/{pipeline_id}/status")
-    def pipeline_status(pipeline_id: str) -> BaseElement | LudicResponse:
+    def pipeline_status(pipeline_id: str) -> StatusPanel | LudicResponse:
         _, pipeline = _lookup_pipeline(cfg, pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
-        return render_status_panel(pipeline, fetch_unit_state(pipeline.unit))
+        return StatusPanel(pipeline=pipeline, state=fetch_unit_state(pipeline.unit))
 
     @app.post("/pipelines/{pipeline_id}/{action}")
     def pipeline_action(
         pipeline_id: str,
         action: str,
-    ) -> BaseElement | LudicResponse:
+    ) -> StatusPanel | LudicResponse:
         _, pipeline = _lookup_pipeline(cfg, pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
@@ -183,9 +209,9 @@ def create_app(cfg: WebConfig) -> LudicApp:
             run_unit_action(pipeline.unit, unit_action)
         except RuntimeError as exc:
             error = str(exc)
-        return render_status_panel(
-            pipeline,
-            fetch_unit_state(pipeline.unit),
+        return StatusPanel(
+            pipeline=pipeline,
+            state=fetch_unit_state(pipeline.unit),
             action_error=error,
         )
 
@@ -194,7 +220,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         request: Request,
         pipeline_id: str,
         step: str,
-    ) -> BaseElement | LudicResponse:
+    ) -> StepLogsPanel | LudicResponse:
         _, pipeline = _lookup_pipeline(cfg, pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
@@ -202,42 +228,46 @@ def create_app(cfg: WebConfig) -> LudicApp:
             return _not_found(f"Unknown step {step!r} on pipeline {pipeline_id!r}")
 
         runs = fetch_runs(cfg, pipeline.id)
-        requested_run = request.query_params.get("run_id")
+        requested_run = _query_param(request, "run_id")
         selected_run = _select_run(runs, requested_run)
         if selected_run is None:
             msg = (
                 f"Run {requested_run!r} not found for {pipeline.id}."
-                if requested_run
+                if requested_run is not None
                 else f"No recorded runs yet for {pipeline.id}."
             )
-            return render_step_logs(pipeline.id, None, message=msg)
+            return StepLogsPanel(pipeline_id=pipeline.id, message=msg)
 
         statuses = load_step_statuses(selected_run.run_dir)
         logs = read_step_logs(selected_run.run_dir, step, statuses.get(step))
-        return render_step_logs(pipeline.id, logs)
+        return StepLogsPanel(pipeline_id=pipeline.id, step_logs=logs)
 
     @app.get("/pipelines/{pipeline_id}/logs")
     def pipeline_logs(
         request: Request,
         pipeline_id: str,
-    ) -> BaseElement | div | LudicResponse:
+    ) -> JournalPanel | JournalPollResult | LudicResponse:
         _, pipeline = _lookup_pipeline(cfg, pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
 
         state = fetch_unit_state(pipeline.unit)
-        if request.query_params.get("poll") == "1":
-            cursor = request.query_params.get("cursor")
+        if _query_param(request, "poll") == "1":
+            cursor = _query_param(request, "cursor")
             batch = fetch_journal(pipeline.unit, cursor=cursor)
-            return render_journal_poll(
-                pipeline.id,
-                batch,
-                state.is_busy,
-                had_cursor=bool(cursor),
+            return JournalPollResult(
+                pipeline_id=pipeline.id,
+                batch=batch,
+                is_busy=state.is_busy,
+                had_cursor=cursor is not None,
             )
 
         batch = fetch_journal(pipeline.unit)
-        return render_journal_panel(pipeline.id, batch, state.is_busy)
+        return JournalPanel(
+            pipeline_id=pipeline.id,
+            batch=batch,
+            is_busy=state.is_busy,
+        )
 
     return app
 

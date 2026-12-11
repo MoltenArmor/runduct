@@ -28,6 +28,13 @@ _SHOW_PROPS = (
 _UNIT_PATTERNS = ("runduct@*.service", "runduct-stream@*.service")
 
 
+def _non_empty(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text if text else None
+
+
 def _run_cmd(
     cmd: tuple[str, ...],
     *,
@@ -91,7 +98,7 @@ def fetch_pipelines(cfg: WebConfig) -> tuple[PipelineView, ...]:
     """Scan pipelines_dir via `runduct list --json`."""
     proc = _run_cmd((cfg.runduct_bin, "list", str(cfg.pipelines_dir), "--json"))
     if proc.returncode != 0:
-        msg = proc.stderr.strip() or f"runduct list exited with {proc.returncode}"
+        msg = _non_empty(proc.stderr) or f"runduct list exited with {proc.returncode}"
         raise RuntimeError(msg)
     raw = cast(object, json.loads(proc.stdout))
     if not isinstance(raw, list):
@@ -122,7 +129,7 @@ def fetch_unit_states(units: tuple[str, ...]) -> frozendict[str, UnitState]:
         )
 
     if proc.returncode != 0:
-        err = proc.stderr.strip() or f"exit {proc.returncode}"
+        err = _non_empty(proc.stderr) or f"exit {proc.returncode}"
         return frozendict(
             {u: UnitState(unit=u, active="unknown", sub=err) for u in units}  # pyright: ignore[reportCallIssue]
         )
@@ -138,10 +145,10 @@ def fetch_unit_states(units: tuple[str, ...]) -> frozendict[str, UnitState]:
                     continue
                 unit_to_state[name] = UnitState(
                     unit=name,
-                    load=str(entry.get("load", "")),
-                    active=str(entry.get("active", "")),
-                    sub=str(entry.get("sub", "")),
-                    description=str(entry.get("description", "")),
+                    load=_non_empty(entry.get("load")) or "not-loaded",
+                    active=_non_empty(entry.get("active")) or "inactive",
+                    sub=_non_empty(entry.get("sub")) or "dead",
+                    description=_non_empty(entry.get("description")),
                 )
 
     return frozendict(
@@ -168,7 +175,7 @@ def fetch_unit_state(unit: str) -> UnitState:
         return UnitState(unit=unit, active="unknown", sub=str(exc))
 
     if proc.returncode != 0:
-        err = proc.stderr.strip() or f"exit {proc.returncode}"
+        err = _non_empty(proc.stderr) or f"exit {proc.returncode}"
         return UnitState(unit=unit, active="unknown", sub=err)
 
     props = {
@@ -179,14 +186,14 @@ def fetch_unit_state(unit: str) -> UnitState:
     }
     return UnitState(
         unit=unit,
-        load=props.get("LoadState", "not-loaded"),
-        active=props.get("ActiveState", "inactive"),
-        sub=props.get("SubState", "dead"),
-        result=props.get("Result", ""),
-        active_enter=props.get("ActiveEnterTimestamp", ""),
-        exit_ts=props.get("ExecMainExitTimestamp", ""),
-        exit_status=props.get("ExecMainStatus", ""),
-        description=props.get("Description", ""),
+        load=_non_empty(props.get("LoadState")) or "not-loaded",
+        active=_non_empty(props.get("ActiveState")) or "inactive",
+        sub=_non_empty(props.get("SubState")) or "dead",
+        result=_non_empty(props.get("Result")),
+        active_enter=_non_empty(props.get("ActiveEnterTimestamp")),
+        exit_ts=_non_empty(props.get("ExecMainExitTimestamp")),
+        exit_status=_non_empty(props.get("ExecMainStatus")),
+        description=_non_empty(props.get("Description")),
     )
 
 
@@ -199,7 +206,7 @@ def run_unit_action(unit: str, action: UnitAction) -> None:
     except OSError as exc:
         raise RuntimeError(str(exc)) from exc
     if proc.returncode != 0:
-        msg = proc.stderr.strip() or f"systemctl {action} exited with {proc.returncode}"
+        msg = _non_empty(proc.stderr) or f"systemctl {action} exited with {proc.returncode}"
         raise RuntimeError(msg)
 
 
@@ -227,12 +234,8 @@ def fetch_runs(cfg: WebConfig, pipeline_id: str) -> tuple[RunView, ...]:
                 run_id=str(item["run_id"]),
                 pipeline_id=str(item["pipeline_id"]),
                 status=str(item["status"]),
-                started_at=(
-                    str(v) if isinstance(v := item.get("started_at"), str) else None
-                ),
-                finished_at=(
-                    str(v) if isinstance(v := item.get("finished_at"), str) else None
-                ),
+                started_at=_non_empty(item.get("started_at")),
+                finished_at=_non_empty(item.get("finished_at")),
                 duration=float(dur) if isinstance(dur, (int, float)) else None,
                 run_dir=Path(str(item["run_dir"])),
             )
@@ -294,14 +297,14 @@ def read_step_logs(
     logs_dir = run_dir / "logs"
     errors: list[str] = []
 
-    def read_stream(stream_name: str) -> tuple[str, bool]:
+    def read_stream(stream_name: str) -> tuple[str | None, bool]:
         try:
             return _read_tail(logs_dir / f"{step}.{stream_name}", max_bytes)
         except FileNotFoundError:
-            return "", False
+            return None, False
         except OSError as exc:
             errors.append(f"{stream_name}: {exc}")
-            return "", False
+            return None, False
 
     stdout, stdout_trunc = read_stream("stdout")
     stderr, stderr_trunc = read_stream("stderr")
@@ -317,17 +320,19 @@ def read_step_logs(
     )
 
 
-def _format_journal_ts(raw_us: object) -> str:
+def _format_journal_ts(raw_us: object) -> str | None:
     if not isinstance(raw_us, (str, int)):
-        return ""
+        return None
     try:
         dt = datetime.fromtimestamp(int(raw_us) / 1_000_000, tz=UTC)
     except ValueError, OSError:
-        return ""
+        return None
     return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _decode_journal_message(raw_msg: object) -> str:
+def _decode_journal_message(raw_msg: object) -> str | None:
+    if raw_msg is None:
+        return None
     if isinstance(raw_msg, str):
         return raw_msg
     if isinstance(raw_msg, list):
@@ -335,7 +340,7 @@ def _decode_journal_message(raw_msg: object) -> str:
             return bytes(int(b) for b in raw_msg).decode("utf-8", errors="replace")
         except ValueError, TypeError:
             return str(raw_msg)
-    return ""
+    return str(raw_msg)
 
 
 def fetch_journal(
@@ -354,7 +359,7 @@ def fetch_journal(
         unit,
         *(
             (f"--after-cursor={cursor}",)
-            if cursor
+            if cursor is not None
             else ("-n", str(lines))
         ),
     )
@@ -364,7 +369,7 @@ def fetch_journal(
         return JournalBatch(entries=(), cursor=cursor, error=str(exc))
 
     if proc.returncode != 0:
-        err = proc.stderr.strip() or f"journalctl exited with {proc.returncode}"
+        err = _non_empty(proc.stderr) or f"journalctl exited with {proc.returncode}"
         return JournalBatch(entries=(), cursor=cursor, error=err)
 
     entries: list[JournalEntry] = []
@@ -378,13 +383,13 @@ def fetch_journal(
             continue
         if not isinstance(obj, Mapping):
             continue
-        cur = str(obj.get("__CURSOR", ""))
-        if cur:
+        cur = _non_empty(obj.get("__CURSOR"))
+        if cur is not None:
             last_cursor = cur
         entries.append(
             JournalEntry(
                 ts=_format_journal_ts(obj.get("__REALTIME_TIMESTAMP")),
-                priority=str(obj.get("PRIORITY", "")),
+                priority=_non_empty(obj.get("PRIORITY")),
                 message=_decode_journal_message(obj.get("MESSAGE")),
                 cursor=cur,
             )

@@ -1,9 +1,11 @@
 # pyright: standard
-"""Pure Ludic catalog components (zero custom CSS, zero custom JS)."""
+"""Ludic catalog components for runduct-web (zero custom CSS, zero custom JS)."""
 
 from collections.abc import Mapping
+from typing import NotRequired, override
 from urllib.parse import quote, urlencode
 
+from ludic.attrs import Attrs
 from ludic.catalog.buttons import (
     Button,
     ButtonDanger,
@@ -27,12 +29,14 @@ from ludic.catalog.messages import (
 from ludic.catalog.navigation import Navigation, NavItem
 from ludic.catalog.pages import Body, Head, HtmlPage
 from ludic.catalog.typography import Code, Paragraph
-from ludic.html import div, main, pre
-from ludic.types import AnyChildren
+from ludic.components import Component, ComponentStrict
+from ludic.html import div, header, main, pre
+from ludic.types import AnyChildren, NoChildren
 
 from runduct_web.layout import layer_steps
 from runduct_web.models import (
     JournalBatch,
+    JournalEntry,
     PipelineView,
     RunView,
     StepLogs,
@@ -43,21 +47,6 @@ from runduct_web.models import (
 
 def _url_id(pipeline_id: str) -> str:
     return quote(pipeline_id, safe="@-._~")
-
-
-def _status_banner(state: UnitState) -> Message:
-    summary = f"{state.active} ({state.sub})"
-    if state.result and state.result != "success":
-        summary = f"{summary} — result={state.result}"
-    if state.active == "active":
-        return MessageSuccess(Title(summary), state.unit)
-    if state.active in ("activating", "reloading"):
-        return MessageInfo(Title(summary), state.unit)
-    if state.active == "deactivating":
-        return MessageWarning(Title(summary), state.unit)
-    if state.active == "failed":
-        return MessageDanger(Title(summary), state.unit)
-    return Message(Title(summary), state.unit)
 
 
 def _step_button_cls(status: str | None) -> type[Button]:
@@ -76,373 +65,536 @@ def _step_button_cls(status: str | None) -> type[Button]:
             return Button
 
 
+def _format_journal_entry(entry: JournalEntry) -> str:
+    if entry.ts is not None and entry.message is not None:
+        return f"{entry.ts}  {entry.message}"
+    if entry.message is not None:
+        return entry.message
+    if entry.ts is not None:
+        return entry.ts
+    return ""
+
+
 def _format_journal_lines(batch: JournalBatch) -> str:
-    return "\n".join(
-        f"{e.ts}  {e.message}" if e.ts else e.message for e in batch.entries
-    )
+    return "\n".join(_format_journal_entry(entry) for entry in batch.entries)
 
 
-def render_unit_list(
-    pipelines: tuple[PipelineView, ...],
-    unit_to_state: Mapping[str, UnitState],
-    active_id: str | None = None,
-) -> Box:
-    qs = f"?{urlencode({'active': active_id})}" if active_id else ""
-    items = tuple(
-        NavItem(
-            f"{p.id} [{unit_to_state.get(p.unit, UnitState(p.unit)).active}]",
-            to=f"/pipelines/{_url_id(p.id)}",
-            active=(p.id == active_id),
+class StatusBannerAttrs(Attrs):
+    state: UnitState
+
+
+class StatusBanner(Component[NoChildren, StatusBannerAttrs]):
+    @override
+    def render(self) -> Message:
+        state = self.attrs["state"]
+        summary = f"{state.active} ({state.sub})"
+        if state.result is not None and state.result != "success":
+            summary = f"{summary} — result={state.result}"
+        match state.active:
+            case "active":
+                return MessageSuccess(Title(summary), state.unit)
+            case "activating" | "reloading":
+                return MessageInfo(Title(summary), state.unit)
+            case "deactivating":
+                return MessageWarning(Title(summary), state.unit)
+            case "failed":
+                return MessageDanger(Title(summary), state.unit)
+            case _:
+                return Message(Title(summary), state.unit)
+
+
+class UnitListAttrs(Attrs):
+    pipelines: tuple[PipelineView, ...]
+    unit_to_state: Mapping[str, UnitState]
+    active_id: NotRequired[str | None]
+
+
+class UnitList(Component[NoChildren, UnitListAttrs]):
+    @override
+    def render(self) -> Box:
+        pipelines = self.attrs["pipelines"]
+        unit_to_state = self.attrs["unit_to_state"]
+        active_id = self.attrs.get("active_id")
+        units_url = (
+            f"/partials/units?{urlencode({'active': active_id})}"
+            if active_id is not None
+            else "/partials/units"
         )
-        for p in pipelines
-    )
-    body: AnyChildren = (
-        Navigation(*items)
-        if items
-        else Paragraph("No pipelines found.")
-    )
-    return Box(
-        Stack(
-            H3("Pipelines"),
-            body,
-            classes=["small"],
-        ),
-        id="unit-list",
-        hx_get=f"/partials/units{qs}",
-        hx_trigger="every 5s",
-        hx_swap="outerHTML",
-    )
-
-
-def render_status_panel(
-    pipeline: PipelineView,
-    state: UnitState,
-    *,
-    action_error: str | None = None,
-) -> Stack:
-    pid = _url_id(pipeline.id)
-    meta_items: list[tuple[str, str]] = [
-        ("Kind", pipeline.kind),
-        ("Unit", pipeline.unit),
-        ("Load", state.load),
-        ("Root", str(pipeline.root)),
-    ]
-    if state.active_enter:
-        meta_items.append(("Started", state.active_enter))
-    if state.exit_ts:
-        meta_items.append(("Exited", state.exit_ts))
-
-    controls = Cluster(
-        ButtonPrimary(
-            "Start",
-            hx_post=f"/pipelines/{pid}/start",
-            hx_target="#pipeline-status",
-            hx_swap="outerHTML",
-        ),
-        ButtonDanger(
-            "Stop",
-            hx_post=f"/pipelines/{pid}/stop",
-            hx_target="#pipeline-status",
-            hx_swap="outerHTML",
-        ),
-        ButtonSecondary(
-            "Restart",
-            hx_post=f"/pipelines/{pid}/restart",
-            hx_target="#pipeline-status",
-            hx_swap="outerHTML",
-        ),
-        Button(
-            "Refresh",
-            hx_get=f"/pipelines/{pid}/status",
-            hx_target="#pipeline-status",
-            hx_swap="outerHTML",
-        ),
-        classes=["small"],
-    )
-
-    children: list[AnyChildren] = [
-        H2(pipeline.id),
-        _status_banner(state),
-        controls,
-    ]
-    if action_error:
-        children.append(MessageDanger(Title("Action failed"), action_error))
-    children.append(
-        Box(
-            Pairs(*(x for k, v in meta_items for x in (Key(k), Value(v)))),
-            classes=["small"],
+        items = tuple(
+            NavItem(
+                f"{p.id} [{unit_to_state.get(p.unit, UnitState(p.unit)).active}]",
+                to=f"/pipelines/{_url_id(p.id)}",
+                active=(p.id == active_id),
+            )
+            for p in pipelines
         )
-    )
-
-    if state.is_busy:
-        return Stack(
-            *children,
-            id="pipeline-status",
-            classes=["small"],
-            hx_get=f"/pipelines/{pid}/status",
-            hx_trigger="every 2s",
+        content: AnyChildren = (
+            Navigation(*items) if items else Paragraph("No pipelines found.")
+        )
+        return Box(
+            Stack(
+                H3("Pipelines"),
+                content,
+                classes=["small"],
+            ),
+            id="unit-list",
+            hx_get=units_url,
+            hx_trigger="every 5s",
             hx_swap="outerHTML",
         )
-    return Stack(*children, id="pipeline-status", classes=["small"])
 
 
-def _render_step_card(
-    pipeline_id: str,
-    step: StepView,
-    status: str | None,
-    run_id: str | None,
-) -> Box:
-    pid = _url_id(pipeline_id)
-    sname = _url_id(step.name)
-    qs = f"?{urlencode({'run_id': run_id})}" if run_id else ""
-    label = f"{step.name} ({status})" if status else step.name
-    btn_cls = _step_button_cls(status)
+class StatusPanelAttrs(Attrs):
+    pipeline: PipelineView
+    state: UnitState
+    action_error: NotRequired[str | None]
 
-    details: list[AnyChildren] = [
-        btn_cls(
-            label,
+
+class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
+    @override
+    def render(self) -> Stack:
+        pipeline = self.attrs["pipeline"]
+        state = self.attrs["state"]
+        action_error = self.attrs.get("action_error")
+        pid = _url_id(pipeline.id)
+
+        meta_items: list[tuple[str, str]] = [
+            ("Kind", pipeline.kind),
+            ("Unit", pipeline.unit),
+            ("Load", state.load),
+            ("Root", str(pipeline.root)),
+        ]
+        if state.active_enter is not None:
+            meta_items.append(("Started", state.active_enter))
+        if state.exit_ts is not None:
+            meta_items.append(("Exited", state.exit_ts))
+
+        controls = Cluster(
+            ButtonPrimary(
+                "Start",
+                hx_post=f"/pipelines/{pid}/start",
+                hx_target="#pipeline-status",
+                hx_swap="outerHTML",
+            ),
+            ButtonDanger(
+                "Stop",
+                hx_post=f"/pipelines/{pid}/stop",
+                hx_target="#pipeline-status",
+                hx_swap="outerHTML",
+            ),
+            ButtonSecondary(
+                "Restart",
+                hx_post=f"/pipelines/{pid}/restart",
+                hx_target="#pipeline-status",
+                hx_swap="outerHTML",
+            ),
+            Button(
+                "Refresh",
+                hx_get=f"/pipelines/{pid}/status",
+                hx_target="#pipeline-status",
+                hx_swap="outerHTML",
+            ),
             classes=["small"],
-            hx_get=f"/pipelines/{pid}/steps/{sname}/logs{qs}",
-            hx_target="#step-logs",
-            hx_swap="outerHTML",
         )
-    ]
-    if step.needs:
-        details.append(Paragraph("needs: ", Code(", ".join(step.needs))))
-    if step.inputs:
-        details.append(
-            Paragraph(
-                "in: ",
-                Code(", ".join(f"{k}<-{v}" for k, v in step.inputs.items())),
+
+        title_bar = header(
+            H2(pipeline.id, classes=["no-block-margin"]),
+            controls,
+            classes=["cluster", "justify-space-between", "align-center"],
+        )
+
+        children: list[AnyChildren] = [
+            title_bar,
+            StatusBanner(state=state),
+        ]
+        if action_error is not None:
+            children.append(MessageDanger(Title("Action failed"), action_error))
+        children.append(
+            Box(
+                Pairs(*(x for k, v in meta_items for x in (Key(k), Value(v)))),
+                classes=["small"],
             )
         )
-    if step.outputs:
-        details.append(Paragraph("out: ", Code(", ".join(step.outputs))))
-    if step.timeout is not None:
-        details.append(Paragraph(f"timeout: {step.timeout}s"))
-    if step.retries:
-        details.append(Paragraph(f"retries: {step.retries}"))
 
-    return Box(Stack(*details, classes=["tiny"]), classes=["small"])
-
-
-def render_topology(
-    pipeline: PipelineView,
-    runs: tuple[RunView, ...],
-    selected_run: RunView | None,
-    step_statuses: Mapping[str, str],
-) -> Stack:
-    pid = _url_id(pipeline.id)
-    selected_run_id = selected_run.run_id if selected_run else None
-
-    children: list[AnyChildren] = [H3("Steps")]
-    if runs:
-        run_buttons = tuple(
-            (ButtonPrimary if r.run_id == selected_run_id else Button)(
-                f"{r.run_id} [{r.status}]",
+        if state.is_busy:
+            return Stack(
+                *children,
+                id="pipeline-status",
                 classes=["small"],
-                hx_get=f"/pipelines/{pid}?{urlencode({'run_id': r.run_id})}",
-                hx_target="#main",
+                hx_get=f"/pipelines/{pid}/status",
+                hx_trigger="every 2s",
                 hx_swap="outerHTML",
             )
-            for r in runs[:8]
-        )
-        children.append(Cluster(*run_buttons, classes=["small"]))
-    else:
-        children.append(Paragraph("No recorded runs yet."))
+        return Stack(*children, id="pipeline-status", classes=["small"])
 
-    layers = layer_steps(pipeline.steps)
-    for idx, layer in enumerate(layers, start=1):
-        children.append(H4(f"Stage {idx}"))
-        children.append(
-            Grid(
-                *(
-                    _render_step_card(
-                        pipeline.id,
-                        step,
-                        step_statuses.get(step.name),
-                        selected_run_id,
-                    )
-                    for step in layer
+
+class StepCardAttrs(Attrs):
+    pipeline_id: str
+    step: StepView
+    status: NotRequired[str | None]
+    run_id: NotRequired[str | None]
+
+
+class StepCard(Component[NoChildren, StepCardAttrs]):
+    @override
+    def render(self) -> Box:
+        pid = _url_id(self.attrs["pipeline_id"])
+        step = self.attrs["step"]
+        status = self.attrs.get("status")
+        run_id = self.attrs.get("run_id")
+
+        sname = _url_id(step.name)
+        logs_url = (
+            f"/pipelines/{pid}/steps/{sname}/logs?{urlencode({'run_id': run_id})}"
+            if run_id is not None
+            else f"/pipelines/{pid}/steps/{sname}/logs"
+        )
+        label = f"{step.name} ({status})" if status is not None else step.name
+        btn_cls = _step_button_cls(status)
+
+        details: list[AnyChildren] = [
+            Cluster(
+                btn_cls(
+                    label,
+                    classes=["small"],
+                    hx_get=logs_url,
+                    hx_target="#step-logs",
+                    hx_swap="outerHTML",
+                ),
+                classes=["centered"],
+            )
+        ]
+        if step.needs:
+            details.append(Paragraph("needs: ", Code(", ".join(step.needs))))
+        if step.inputs:
+            details.append(
+                Paragraph(
+                    "in: ",
+                    Code(", ".join(f"{k}<-{v}" for k, v in step.inputs.items())),
                 )
             )
+        if step.outputs:
+            details.append(Paragraph("out: ", Code(", ".join(step.outputs))))
+        if step.timeout is not None:
+            details.append(Paragraph(f"timeout: {step.timeout}s"))
+        if step.retries:
+            details.append(Paragraph(f"retries: {step.retries}"))
+
+        return Box(Stack(*details, classes=["tiny"]), classes=["small"])
+
+
+class TopologyPanelAttrs(Attrs):
+    pipeline: PipelineView
+    runs: tuple[RunView, ...]
+    selected_run: NotRequired[RunView | None]
+    step_statuses: Mapping[str, str]
+
+
+class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
+    @override
+    def render(self) -> Stack:
+        pipeline = self.attrs["pipeline"]
+        runs = self.attrs["runs"]
+        selected_run = self.attrs.get("selected_run")
+        step_statuses = self.attrs["step_statuses"]
+
+        pid = _url_id(pipeline.id)
+        selected_run_id = selected_run.run_id if selected_run is not None else None
+
+        children: list[AnyChildren] = [H3("Steps")]
+        if runs:
+            run_buttons = tuple(
+                (ButtonPrimary if r.run_id == selected_run_id else Button)(
+                    f"{r.run_id} [{r.status}]",
+                    classes=["small"],
+                    hx_get=f"/pipelines/{pid}?{urlencode({'run_id': r.run_id})}",
+                    hx_target="#main",
+                    hx_swap="outerHTML",
+                )
+                for r in runs[:8]
+            )
+            children.append(Cluster(*run_buttons, classes=["small"]))
+        else:
+            children.append(Paragraph("No recorded runs yet."))
+
+        for idx, layer in enumerate(layer_steps(pipeline.steps), start=1):
+            children.append(H4(f"Stage {idx}"))
+            children.append(
+                Grid(
+                    *(
+                        StepCard(
+                            pipeline_id=pipeline.id,
+                            step=step,
+                            status=step_statuses.get(step.name),
+                            run_id=selected_run_id,
+                        )
+                        for step in layer
+                    )
+                )
+            )
+
+        return Stack(*children, classes=["small"])
+
+
+class StreamLogBoxAttrs(Attrs):
+    text: str | None
+
+
+class StreamLogBox(Component[NoChildren, StreamLogBoxAttrs]):
+    @override
+    def render(self) -> Box:
+        text = self.attrs["text"]
+        if text is None:
+            display = "(not recorded)"
+        elif not text:
+            display = "(empty)"
+        else:
+            display = text
+        return Box(pre(display), classes=["small"])
+
+
+class StepLogsPanelAttrs(Attrs):
+    pipeline_id: str
+    step_logs: NotRequired[StepLogs | None]
+    message: NotRequired[str | None]
+
+
+class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
+    @override
+    def render(self) -> Box:
+        step_logs = self.attrs.get("step_logs")
+        if step_logs is None:
+            message = self.attrs.get("message")
+            return Box(
+                MessageInfo(
+                    message
+                    if message is not None
+                    else "Click any step above to inspect its stdout and stderr."
+                ),
+                id="step-logs",
+            )
+
+        pid = _url_id(self.attrs["pipeline_id"])
+        sname = _url_id(step_logs.step)
+        qs = urlencode({"run_id": step_logs.run_id})
+        meta = (
+            f"run={step_logs.run_id}  status={step_logs.status}"
+            if step_logs.status is not None
+            else f"run={step_logs.run_id}"
         )
 
-    return Stack(*children, classes=["small"])
-
-
-def render_step_logs(
-    pipeline_id: str,
-    step_logs: StepLogs | None,
-    *,
-    message: str | None = None,
-) -> Box:
-    if step_logs is None:
-        return Box(
-            MessageInfo(
-                message or "Click any step above to inspect its stdout and stderr."
+        children: list[AnyChildren] = [
+            header(
+                H3(f"Step: {step_logs.step}", classes=["no-block-margin"]),
+                Button(
+                    "Refresh",
+                    classes=["small"],
+                    hx_get=f"/pipelines/{pid}/steps/{sname}/logs?{qs}",
+                    hx_target="#step-logs",
+                    hx_swap="outerHTML",
+                ),
+                classes=["cluster", "justify-space-between", "align-center"],
             ),
-            id="step-logs",
+            Paragraph(Code(meta)),
+        ]
+        if step_logs.error is not None:
+            children.append(MessageWarning(Title("Read error"), step_logs.error))
+        if step_logs.stdout_truncated or step_logs.stderr_truncated:
+            children.append(
+                MessageInfo("Showing trailing output only (log exceeded preview limit).")
+            )
+        children.extend(
+            (
+                H4("stdout"),
+                StreamLogBox(text=step_logs.stdout),
+                H4("stderr"),
+                StreamLogBox(text=step_logs.stderr),
+            )
+        )
+        return Box(Stack(*children, classes=["small"]), id="step-logs")
+
+
+class JournalPollerAttrs(Attrs):
+    pipeline_id: str
+    cursor: NotRequired[str | None]
+    is_busy: bool
+
+
+class JournalPoller(Component[NoChildren, JournalPollerAttrs]):
+    @override
+    def render(self) -> div:
+        if not self.attrs["is_busy"]:
+            return div(id="journal-poller")
+        pid = _url_id(self.attrs["pipeline_id"])
+        cursor = self.attrs.get("cursor")
+        params = {"poll": "1", "cursor": cursor} if cursor is not None else {"poll": "1"}
+        return div(
+            id="journal-poller",
+            hx_get=f"/pipelines/{pid}/logs?{urlencode(params)}",
+            hx_trigger="every 3s",
+            hx_swap="outerHTML",
         )
 
-    pid = _url_id(pipeline_id)
-    sname = _url_id(step_logs.step)
-    qs = urlencode({"run_id": step_logs.run_id})
-    meta = f"run={step_logs.run_id}" + (
-        f"  status={step_logs.status}" if step_logs.status else ""
-    )
 
-    children: list[AnyChildren] = [
-        H3(f"Step: {step_logs.step}"),
-        Cluster(
-            Code(meta),
-            Button(
-                "Refresh",
-                classes=["small"],
-                hx_get=f"/pipelines/{pid}/steps/{sname}/logs?{qs}",
-                hx_target="#step-logs",
-                hx_swap="outerHTML",
-            ),
-            classes=["small", "align-center"],
-        ),
-    ]
-    if step_logs.error:
-        children.append(MessageWarning(Title("Read error"), step_logs.error))
-    if step_logs.stdout_truncated or step_logs.stderr_truncated:
+class JournalPanelAttrs(Attrs):
+    pipeline_id: str
+    batch: JournalBatch
+    is_busy: bool
+
+
+class JournalPanel(Component[NoChildren, JournalPanelAttrs]):
+    @override
+    def render(self) -> Stack:
+        pipeline_id = self.attrs["pipeline_id"]
+        batch = self.attrs["batch"]
+        pid = _url_id(pipeline_id)
+
+        children: list[AnyChildren] = [
+            header(
+                H3("Systemd Journal", classes=["no-block-margin"]),
+                Button(
+                    "Refresh",
+                    classes=["small"],
+                    hx_get=f"/pipelines/{pid}/logs",
+                    hx_target="#journal-panel",
+                    hx_swap="outerHTML",
+                ),
+                classes=["cluster", "justify-space-between", "align-center"],
+            )
+        ]
+        if batch.error is not None:
+            children.append(MessageWarning(Title("journalctl unavailable"), batch.error))
+        content = (
+            _format_journal_lines(batch) if batch.entries else "(no journal entries)"
+        )
         children.append(
-            MessageInfo("Showing trailing output only (log exceeded preview limit).")
+            Box(pre(content, id="journal-lines"), classes=["small"])
         )
-    children.extend(
-        (
-            H4("stdout"),
-            Box(pre(step_logs.stdout or "(empty)"), classes=["small"]),
-            H4("stderr"),
-            Box(pre(step_logs.stderr or "(empty)"), classes=["small"]),
+        children.append(
+            JournalPoller(
+                pipeline_id=pipeline_id,
+                cursor=batch.cursor,
+                is_busy=self.attrs["is_busy"],
+            )
         )
-    )
-    return Box(Stack(*children, classes=["small"]), id="step-logs")
+        return Stack(*children, id="journal-panel", classes=["small"])
 
 
-def _render_journal_poller(
-    pipeline_id: str,
-    cursor: str | None,
-    is_busy: bool,
-) -> div:
-    if not is_busy:
-        return div(id="journal-poller")
-    pid = _url_id(pipeline_id)
-    params = {"poll": "1", "cursor": cursor} if cursor else {"poll": "1"}
-    return div(
-        id="journal-poller",
-        hx_get=f"/pipelines/{pid}/logs?{urlencode(params)}",
-        hx_trigger="every 3s",
-        hx_swap="outerHTML",
-    )
+class JournalPollResultAttrs(Attrs):
+    pipeline_id: str
+    batch: JournalBatch
+    is_busy: bool
+    had_cursor: bool
 
 
-def render_journal_panel(
-    pipeline_id: str,
-    batch: JournalBatch,
-    is_busy: bool,
-) -> Stack:
-    pid = _url_id(pipeline_id)
-    children: list[AnyChildren] = [
-        H3("Systemd Journal"),
-        Cluster(
-            Button(
-                "Refresh",
-                classes=["small"],
-                hx_get=f"/pipelines/{pid}/logs",
-                hx_target="#journal-panel",
-                hx_swap="outerHTML",
-            ),
-            classes=["small"],
-        ),
-    ]
-    if batch.error:
-        children.append(MessageWarning(Title("journalctl unavailable"), batch.error))
-    text = _format_journal_lines(batch)
-    children.append(
-        Box(
-            pre(text or "(no journal entries)", id="journal-lines"),
-            classes=["small"],
+class JournalPollResult(Component[NoChildren, JournalPollResultAttrs]):
+    @override
+    def render(self) -> JournalPoller | div:
+        batch = self.attrs["batch"]
+        poller = JournalPoller(
+            pipeline_id=self.attrs["pipeline_id"],
+            cursor=batch.cursor,
+            is_busy=self.attrs["is_busy"],
         )
-    )
-    children.append(_render_journal_poller(pipeline_id, batch.cursor, is_busy))
-    return Stack(*children, id="journal-panel", classes=["small"])
-
-
-def render_journal_poll(
-    pipeline_id: str,
-    batch: JournalBatch,
-    is_busy: bool,
-    *,
-    had_cursor: bool,
-) -> div:
-    poller = _render_journal_poller(pipeline_id, batch.cursor, is_busy)
-    if not batch.entries:
-        return poller
-    if had_cursor:
+        if not batch.entries:
+            return poller
+        if self.attrs["had_cursor"]:
+            return div(
+                poller,
+                pre(
+                    "\n" + _format_journal_lines(batch),
+                    id="journal-lines",
+                    hx_swap_oob="beforeend",
+                ),
+            )
         return div(
             poller,
-            pre("\n" + _format_journal_lines(batch), id="journal-lines", hx_swap_oob="beforeend"),
-        )
-    return div(
-        poller,
-        pre(_format_journal_lines(batch), id="journal-lines", hx_swap_oob="innerHTML"),
-    )
-
-
-def render_pipeline_detail(
-    pipeline: PipelineView,
-    state: UnitState,
-    runs: tuple[RunView, ...],
-    selected_run: RunView | None,
-    step_statuses: Mapping[str, str],
-    step_logs: StepLogs | None,
-    journal: JournalBatch,
-) -> main:
-    return main(
-        Stack(
-            render_status_panel(pipeline, state),
-            render_topology(pipeline, runs, selected_run, step_statuses),
-            render_step_logs(pipeline.id, step_logs),
-            render_journal_panel(pipeline.id, journal, state.is_busy),
-        ),
-        id="main",
-    )
-
-
-def render_empty_main(pipelines_dir: str, error: str | None = None) -> main:
-    content: AnyChildren = (
-        MessageDanger(Title("Failed to scan pipelines"), error)
-        if error
-        else MessageInfo(
-            Title("Select a pipeline"),
-            f"Serving pipelines from {pipelines_dir}.",
-        )
-    )
-    return main(Stack(content), id="main")
-
-
-def render_page(
-    title_text: str,
-    sidebar_content: AnyChildren,
-    main_content: AnyChildren,
-) -> HtmlPage:
-    return HtmlPage(
-        Head(title=title_text),
-        Body(
-            Box(
-                Stack(
-                    H1("runduct"),
-                    WithSidebar(
-                        Sidebar(sidebar_content),
-                        main_content,
-                    ),
-                ),
-                classes=["transparent"],
+            pre(
+                _format_journal_lines(batch),
+                id="journal-lines",
+                hx_swap_oob="innerHTML",
             ),
-            htmx_enabled=True,
-        ),
-    )
+        )
+
+
+class PipelineDetailAttrs(Attrs):
+    pipeline: PipelineView
+    state: UnitState
+    runs: tuple[RunView, ...]
+    selected_run: NotRequired[RunView | None]
+    step_statuses: Mapping[str, str]
+    step_logs: NotRequired[StepLogs | None]
+    journal: JournalBatch
+
+
+class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
+    @override
+    def render(self) -> main:
+        pipeline = self.attrs["pipeline"]
+        state = self.attrs["state"]
+        return main(
+            Stack(
+                StatusPanel(pipeline=pipeline, state=state),
+                TopologyPanel(
+                    pipeline=pipeline,
+                    runs=self.attrs["runs"],
+                    selected_run=self.attrs.get("selected_run"),
+                    step_statuses=self.attrs["step_statuses"],
+                ),
+                StepLogsPanel(
+                    pipeline_id=pipeline.id,
+                    step_logs=self.attrs.get("step_logs"),
+                ),
+                JournalPanel(
+                    pipeline_id=pipeline.id,
+                    batch=self.attrs["journal"],
+                    is_busy=state.is_busy,
+                ),
+            ),
+            id="main",
+        )
+
+
+class EmptyMainAttrs(Attrs):
+    pipelines_dir: str
+    error: NotRequired[str | None]
+
+
+class EmptyMain(Component[NoChildren, EmptyMainAttrs]):
+    @override
+    def render(self) -> main:
+        error = self.attrs.get("error")
+        content: AnyChildren = (
+            MessageDanger(Title("Failed to scan pipelines"), error)
+            if error is not None
+            else MessageInfo(
+                Title("Select a pipeline"),
+                f"Serving pipelines from {self.attrs['pipelines_dir']}.",
+            )
+        )
+        return main(Stack(content), id="main")
+
+
+class PageAttrs(Attrs):
+    title: str
+
+
+class Page(ComponentStrict[AnyChildren, AnyChildren, PageAttrs]):
+    @override
+    def render(self) -> HtmlPage:
+        return HtmlPage(
+            Head(title=self.attrs["title"]),
+            Body(
+                Box(
+                    Stack(
+                        H1("runduct"),
+                        WithSidebar(
+                            Sidebar(self.children[0]),
+                            self.children[1],
+                        ),
+                    ),
+                    classes=["transparent"],
+                ),
+                htmx_enabled=True,
+            ),
+        )

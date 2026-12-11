@@ -56,11 +56,11 @@ class UnitState:
     load: str = "not-loaded"
     active: str = "inactive"
     sub: str = "dead"
-    result: str = ""
-    active_enter: str = ""
-    exit_ts: str = ""
-    exit_status: str = ""
-    description: str = ""
+    result: str | None = None
+    active_enter: str | None = None
+    exit_ts: str | None = None
+    exit_status: str | None = None
+    description: str | None = None
 
     @property
     def is_busy(self) -> bool:
@@ -83,8 +83,8 @@ class StepLogs:
     step: str
     run_id: str
     status: str | None
-    stdout: str
-    stderr: str
+    stdout: str | None
+    stderr: str | None
     stdout_truncated: bool = False
     stderr_truncated: bool = False
     error: str | None = None
@@ -92,10 +92,10 @@ class StepLogs:
 
 @dataclass(frozen=True, slots=True)
 class JournalEntry:
-    ts: str
-    priority: str
-    message: str
-    cursor: str
+    ts: str | None
+    priority: str | None
+    message: str | None
+    cursor: str | None
 
 
 @dataclass(frozen=True, slots=True)
