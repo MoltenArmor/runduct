@@ -115,4 +115,4 @@ sudo systemctl daemon-reload && sudo systemctl enable --now runduct-web.service
 ```
 
 - Reads systemd-managed state (`RUNDUCT_STATE=/var/lib/runduct/<id>` via `CAP_DAC_READ_SEARCH`); CLI runs only appear if invoked with the same `RUNDUCT_STATE`.
-- **Env** dialog and per-step **Run** pass one-shot `RUNDUCT_OVERRIDE_{STEP,RESUME,ENV}` through `/run/runduct/envs/override-<id>.env` (`0600`, auto-removed by `ExecStopPost`).
+- **Env** dialog and per-step **Run** pass one-shot `RUNDUCT_OVERRIDE_{STEP,RESUME,ENV}` through `/run/runduct/envs/override-<id>.env` (`0600` via `UMask=0077`, auto-removed by `ExecStopPost`).

@@ -40,13 +40,6 @@ _SHOW_PROPS = (
 _UNIT_PATTERNS = ("runduct@*.service", "runduct-stream@*.service")
 
 
-def _strip_or_none(value: str | None) -> str | None:
-    if value is None:
-        return None
-    text = value.strip()
-    return text if text else None
-
-
 def _run_cmd(
     cmd: tuple[str, ...],
     *,
@@ -67,7 +60,7 @@ def fetch_pipelines(cfg: WebConfig) -> tuple[PipelineView, ...]:
     """Scan pipelines_dir via `runduct list --json`."""
     proc = _run_cmd((cfg.runduct_bin, "list", str(cfg.pipelines_dir), "--json"))
     if proc.returncode != 0:
-        msg = _strip_or_none(proc.stderr) or f"runduct list exited with {proc.returncode}"
+        msg = proc.stderr.strip() or f"runduct list exited with {proc.returncode}"
         raise RuntimeError(msg)
     raw = cast(list[PipelinePayload], cast(object, json.loads(proc.stdout)))
     return tuple(PipelineView.from_json(item) for item in raw)
@@ -94,7 +87,7 @@ def fetch_unit_states(units: tuple[str, ...]) -> Mapping[str, UnitState]:
         return {u: UnitState.unknown(u, str(exc)) for u in units}
 
     if proc.returncode != 0:
-        err = _strip_or_none(proc.stderr) or f"exit {proc.returncode}"
+        err = proc.stderr.strip() or f"exit {proc.returncode}"
         return {u: UnitState.unknown(u, err) for u in units}
 
     unit_to_state: dict[str, UnitState] = {}
@@ -126,7 +119,7 @@ def fetch_unit_state(unit: str) -> UnitState:
         return UnitState.unknown(unit, str(exc))
 
     if proc.returncode != 0:
-        err = _strip_or_none(proc.stderr) or f"exit {proc.returncode}"
+        err = proc.stderr.strip() or f"exit {proc.returncode}"
         return UnitState.unknown(unit, err)
 
     return UnitState.from_show_output(unit, proc.stdout)
@@ -226,7 +219,7 @@ def run_unit_action(unit: str, action: UnitAction) -> None:
     except OSError as exc:
         raise RuntimeError(str(exc)) from exc
     if proc.returncode != 0:
-        msg = _strip_or_none(proc.stderr) or f"systemctl {action} exited with {proc.returncode}"
+        msg = proc.stderr.strip() or f"systemctl {action} exited with {proc.returncode}"
         raise RuntimeError(msg)
 
 
@@ -370,7 +363,7 @@ def fetch_journal(
         return JournalBatch(entries=(), cursor=cursor, error=str(exc))
 
     if proc.returncode != 0:
-        err = _strip_or_none(proc.stderr) or f"journalctl exited with {proc.returncode}"
+        err = proc.stderr.strip() or f"journalctl exited with {proc.returncode}"
         return JournalBatch(entries=(), cursor=cursor, error=err)
 
     entries: list[JournalEntry] = []

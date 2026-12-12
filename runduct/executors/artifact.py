@@ -34,7 +34,7 @@ from runduct.runtime import (
 )
 from runduct.state import (
     RunLayout,
-    load_statuses,
+    load_step_statuses,
     reset_dir,
     resolve_run,
     setup_run,
@@ -148,7 +148,7 @@ def run_artifact(
         if resume_from is not None
         else None
     )
-    prev_statuses = load_statuses(prev_run_dir) if prev_run_dir is not None else {}
+    prev_statuses = load_step_statuses(prev_run_dir) if prev_run_dir is not None else {}
     reusable = (
         _resolve_reusable(spec, prev_run_dir, prev_statuses)
         if prev_run_dir is not None

@@ -3,6 +3,7 @@
 
 import argparse
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -27,6 +28,7 @@ from runduct_web.models import (
     RunView,
     StepView,
     UnitAction,
+    UnitState,
     WebConfig,
 )
 from runduct_web.sources import (
@@ -170,6 +172,74 @@ def _dispatch_unit_action(
     )
 
 
+def _build_pipeline_detail(
+    cfg: WebConfig,
+    pipeline: PipelineView,
+    *,
+    run_id: str | None = None,
+    step_name: str | None = None,
+) -> PipelineDetail:
+    state = fetch_unit_state(pipeline.unit)
+    runs = fetch_runs(cfg, pipeline.id)
+    selected_run = _select_run(runs, run_id)
+    step_to_status = load_step_statuses(selected_run.run_dir) if selected_run else {}
+
+    step_logs = None
+    if (
+        step_name is not None
+        and step_name in pipeline.step_map
+        and selected_run is not None
+    ):
+        step_logs = read_step_logs(
+            selected_run.run_dir,
+            step_name,
+            step_to_status.get(step_name),
+        )
+
+    return PipelineDetail(
+        pipeline=pipeline,
+        state=state,
+        runs=runs,
+        selected_run=selected_run,
+        step_to_status=step_to_status,
+        step_logs=step_logs,
+        step_logs_live=(
+            state.is_busy
+            and step_logs is not None
+            and step_logs.status == "running"
+        ),
+        journal=fetch_journal(pipeline.unit),
+    )
+
+
+def _build_pipeline_page(
+    cfg: WebConfig,
+    pipelines: tuple[PipelineView, ...],
+    pipeline: PipelineView,
+    *,
+    run_id: str | None = None,
+    step_name: str | None = None,
+    unit_to_state: Mapping[str, UnitState] | None = None,
+) -> Page:
+    detail = _build_pipeline_detail(
+        cfg, pipeline, run_id=run_id, step_name=step_name
+    )
+    states = (
+        unit_to_state
+        if unit_to_state is not None
+        else fetch_unit_states(tuple(p.unit for p in pipelines))
+    )
+    return Page(
+        UnitList(
+            pipelines=pipelines,
+            unit_to_state=states,
+            active_id=pipeline.id,
+        ),
+        detail,
+        title=f"{pipeline.id} — runduct",
+    )
+
+
 def create_app(cfg: WebConfig) -> LudicApp:
     """Build a stateless LudicApp bound to a fixed pipelines directory."""
     app = LudicApp()
@@ -193,27 +263,8 @@ def create_app(cfg: WebConfig) -> LudicApp:
                 title="runduct",
             )
 
-        first = pipelines[0]
-        state = fetch_unit_state(first.unit)
-        runs = fetch_runs(cfg, first.id)
-        selected_run = runs[0] if runs else None
-        step_to_status = load_step_statuses(selected_run.run_dir) if selected_run else {}
-        journal = fetch_journal(first.unit)
-        return Page(
-            UnitList(
-                pipelines=pipelines,
-                unit_to_state=unit_to_state,
-                active_id=first.id,
-            ),
-            PipelineDetail(
-                pipeline=first,
-                state=state,
-                runs=runs,
-                selected_run=selected_run,
-                step_to_status=step_to_status,
-                journal=journal,
-            ),
-            title=f"{first.id} — runduct",
+        return _build_pipeline_page(
+            cfg, pipelines, pipelines[0], unit_to_state=unit_to_state
         )
 
     @app.get("/partials/units")
@@ -236,50 +287,14 @@ def create_app(cfg: WebConfig) -> LudicApp:
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
 
-        state = fetch_unit_state(pipeline.unit)
-        runs = fetch_runs(cfg, pipeline.id)
-        selected_run = _select_run(runs, _get_query_param(request, "run_id"))
-        step_to_status = load_step_statuses(selected_run.run_dir) if selected_run else {}
-
-        step_logs = None
-        if (
-            (step_name := _get_query_param(request, "step")) is not None
-            and step_name in pipeline.step_map
-            and selected_run is not None
-        ):
-            step_logs = read_step_logs(
-                selected_run.run_dir,
-                step_name,
-                step_to_status.get(step_name),
-            )
-
-        journal = fetch_journal(pipeline.unit)
-        detail = PipelineDetail(
-            pipeline=pipeline,
-            state=state,
-            runs=runs,
-            selected_run=selected_run,
-            step_to_status=step_to_status,
-            step_logs=step_logs,
-            step_logs_live=(
-                state.is_busy
-                and step_logs is not None
-                and step_logs.status == "running"
-            ),
-            journal=journal,
-        )
+        run_id = _get_query_param(request, "run_id")
+        step_name = _get_query_param(request, "step")
         if _is_fragment_request(request):
-            return detail
-
-        unit_to_state = fetch_unit_states(tuple(p.unit for p in pipelines))
-        return Page(
-            UnitList(
-                pipelines=pipelines,
-                unit_to_state=unit_to_state,
-                active_id=pipeline.id,
-            ),
-            detail,
-            title=f"{pipeline.id} — runduct",
+            return _build_pipeline_detail(
+                cfg, pipeline, run_id=run_id, step_name=step_name
+            )
+        return _build_pipeline_page(
+            cfg, pipelines, pipeline, run_id=run_id, step_name=step_name
         )
 
     @app.get("/pipelines/{pipeline_id}/status")

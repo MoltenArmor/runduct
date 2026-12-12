@@ -33,7 +33,14 @@ from runduct.models import (
     StepSpec,
     StepStatus,
 )
-from runduct.runtime import EventSink, build_step_env, execute_run, killpg, killpg_many
+from runduct.runtime import (
+    EventSink,
+    build_step_env,
+    execute_run,
+    finish_step,
+    killpg_many,
+    wait_proc,
+)
 from runduct.state import RunLayout, reset_dir, setup_run
 
 
@@ -154,33 +161,10 @@ def run_stream(
             raise
 
         def wait_one(step: StepSpec, proc: subprocess.Popen[bytes]) -> StepResult:
-            try:
-                rc: int | None = proc.wait(timeout=step.timeout)
-            except subprocess.TimeoutExpired:
-                killpg(proc)
-                status = StepStatus.TIMED_OUT
-                rc = None
-            else:
-                status = StepStatus.SUCCEEDED if rc == 0 else StepStatus.FAILED
-
-            result = StepResult(
-                name=step.name,
-                status=status,
-                exit_code=rc,
-                attempts=1,
-                duration=time.monotonic() - t0,
-                stdout_file=layout.stdout_file(step.name),
-                stderr_file=layout.stderr_file(step.name),
+            status, rc = wait_proc(proc, step.timeout)
+            return finish_step(
+                step, status, rc, 1, time.monotonic() - t0, layout, sink
             )
-            sink.emit(
-                Event.STEP_FINISHED,
-                step=step.name,
-                status=str(result.status),
-                exit_code=result.exit_code,
-                attempts=1,
-                duration=round(result.duration, 4),
-            )
-            return result
 
         step_to_result: dict[str, StepResult] = {}
         aborted = False

@@ -71,7 +71,7 @@ class RunLayout:
 
 
 def remove_dir(path: Path) -> None:
-    """Remove any existing file, directory, or symlink at `path` (idempotent)."""
+    """Remove any existing directory or symlink at `path` (idempotent)."""
     if path.is_symlink():
         path.unlink()
     elif path.exists():
@@ -84,7 +84,10 @@ def reset_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
-def resolve_state_root() -> Path:
+def resolve_state_root(state_root: Path | None = None) -> Path:
+    if state_root is not None:
+        return state_root.expanduser().resolve()
+
     if (raw := os.getenv("RUNDUCT_STATE")) is not None:
         if not (v := raw.strip()):
             raise ValueError("Environment variable RUNDUCT_STATE is set but empty")
@@ -99,17 +102,9 @@ def resolve_state_root() -> Path:
     return Path.home() / ".local" / "state" / "runduct"
 
 
-def _normalize_state_root(state_root: Path | None) -> Path:
-    return (
-        state_root.expanduser().resolve()
-        if state_root is not None
-        else resolve_state_root()
-    )
-
-
 def setup_run(spec: PipelineSpec, state_root: Path | None = None) -> RunLayout:
     run_id = f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
-    run_dir = _normalize_state_root(state_root) / "runs" / spec.id / run_id
+    run_dir = resolve_state_root(state_root) / "runs" / spec.id / run_id
     (logs_dir := run_dir / "logs").mkdir(parents=True, exist_ok=False)
 
     layout = RunLayout(
@@ -131,7 +126,7 @@ def resolve_run(
     run_id: str,
     state_root: Path | None = None,
 ) -> Path:
-    runs_dir = _normalize_state_root(state_root) / "runs" / pipeline_id
+    runs_dir = resolve_state_root(state_root) / "runs" / pipeline_id
     if run_id == "latest":
         candidates = (
             sorted((p for p in runs_dir.iterdir() if p.is_dir()), key=lambda p: p.name)
@@ -147,7 +142,7 @@ def resolve_run(
     return target
 
 
-def load_statuses(run_dir: Path) -> Mapping[str, StepStatus]:
+def load_step_statuses(run_dir: Path) -> Mapping[str, StepStatus]:
     if not (events_path := run_dir / "events.jsonl").is_file():
         return {}
 
@@ -204,7 +199,7 @@ def load_runs(
     pipeline_id: str,
     state_root: Path | None = None,
 ) -> tuple[RunSummary, ...]:
-    if not (runs_dir := _normalize_state_root(state_root) / "runs" / pipeline_id).is_dir():
+    if not (runs_dir := resolve_state_root(state_root) / "runs" / pipeline_id).is_dir():
         return ()
 
     return tuple(

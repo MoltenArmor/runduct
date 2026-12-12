@@ -17,7 +17,6 @@ from typing import IO, Self
 from runduct.models import (
     JSON,
     Event,
-    PipelineKind,
     PipelineSpec,
     RunResult,
     RunStatus,
@@ -170,8 +169,8 @@ def build_step_env(
                 env[key] = val
     return {
         **env,
-        **(override_env if override_env is not None else {}),
-        **(extra_env if extra_env is not None else {}),
+        **(override_env or {}),
+        **(extra_env or {}),
         "RUNDUCT_PIPELINE": spec.id,
         "RUNDUCT_RUN_ID": layout.run_id,
         "RUNDUCT_STEP": step.name,
@@ -179,6 +178,49 @@ def build_step_env(
         "RUNDUCT_STEP_DIR": str(step.root),
         "RUNDUCT_WORK_DIR": str(layout.step_work_dir(step.name)),
     }
+
+
+def wait_proc(
+    proc: subprocess.Popen[bytes],
+    timeout: float | None,
+) -> tuple[StepStatus, int | None]:
+    """Wait for a step process group, killing it on timeout."""
+    try:
+        rc = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        killpg(proc)
+        return StepStatus.TIMED_OUT, None
+    return (StepStatus.SUCCEEDED if rc == 0 else StepStatus.FAILED), rc
+
+
+def finish_step(
+    step: StepSpec,
+    status: StepStatus,
+    exit_code: int | None,
+    attempts: int,
+    duration: float,
+    layout: RunLayout,
+    sink: EventSink,
+) -> StepResult:
+    """Build a StepResult and emit the corresponding STEP_FINISHED event."""
+    result = StepResult(
+        name=step.name,
+        status=status,
+        exit_code=exit_code,
+        attempts=attempts,
+        duration=duration,
+        stdout_file=layout.stdout_file(step.name),
+        stderr_file=layout.stderr_file(step.name),
+    )
+    sink.emit(
+        Event.STEP_FINISHED,
+        step=step.name,
+        status=str(result.status),
+        exit_code=result.exit_code,
+        attempts=result.attempts,
+        duration=round(result.duration, 4),
+    )
+    return result
 
 
 def run_step(
@@ -221,14 +263,7 @@ def run_step(
                 stderr=err_fp,
                 start_new_session=True,
             )
-            try:
-                rc = proc.wait(timeout=step.timeout)
-            except subprocess.TimeoutExpired:
-                killpg(proc)
-                status = StepStatus.TIMED_OUT
-                rc = None
-            else:
-                status = StepStatus.SUCCEEDED if rc == 0 else StepStatus.FAILED
+            status, rc = wait_proc(proc, step.timeout)
 
         if status is StepStatus.SUCCEEDED:
             break
@@ -245,24 +280,9 @@ def run_step(
                 ),
             )
 
-    result = StepResult(
-        name=step.name,
-        status=status,
-        exit_code=rc,
-        attempts=attempts,
-        duration=time.monotonic() - t0,
-        stdout_file=stdout_file,
-        stderr_file=stderr_file,
+    return finish_step(
+        step, status, rc, attempts, time.monotonic() - t0, layout, sink
     )
-    sink.emit(
-        Event.STEP_FINISHED,
-        step=step.name,
-        status=str(result.status),
-        exit_code=result.exit_code,
-        attempts=result.attempts,
-        duration=round(result.duration, 4),
-    )
-    return result
 
 
 def schedule(
@@ -359,7 +379,7 @@ def execute_run(
             "kind": str(spec.kind),
             "run_dir": str(layout.run_dir),
         }
-        if spec.kind is PipelineKind.ARTIFACT:
+        if resume_from is not None:
             started_fields["resume_from"] = resume_from
         if step is not None:
             started_fields["step"] = step
