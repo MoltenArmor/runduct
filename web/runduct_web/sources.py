@@ -196,13 +196,10 @@ class OverrideEnv:
     @classmethod
     def clear(cls, env_dir: Path, pipeline_id: str) -> None:
         """Remove any pending one-shot override env file for a pipeline."""
-        try:
-            cls.path_for(env_dir, pipeline_id).unlink()
-        except FileNotFoundError:
-            pass
+        cls.path_for(env_dir, pipeline_id).unlink(missing_ok=True)
 
     def write_to(self, env_dir: Path, pipeline_id: str) -> Path | None:
-        """Atomically write 0600 `override-<id>.env`, or clear if empty."""
+        """Atomically write `override-<id>.env`, or clear if empty."""
         text = self.to_systemd_env()
         if not text:
             self.clear(env_dir, pipeline_id)
@@ -211,17 +208,12 @@ class OverrideEnv:
         env_dir.mkdir(parents=True, exist_ok=True)
         target = self.path_for(env_dir, pipeline_id)
         tmp = env_dir / f".override-{pipeline_id}.{secrets.token_hex(4)}.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
-            with os.fdopen(fd, "wb") as fp:
-                fp.write(text.encode("utf-8"))
+            tmp.write_text(text, encoding="utf-8")
+            tmp.replace(target)
         except BaseException:
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+            tmp.unlink(missing_ok=True)
             raise
-        os.replace(tmp, target)
         return target
 
 
