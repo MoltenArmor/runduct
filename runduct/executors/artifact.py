@@ -1,5 +1,5 @@
 # pyright: standard
-"""Type 2 pipeline executor: dag (Store-and-Forward artifact dataflow).
+"""Type 2 pipeline executor: artifact (Store-and-Forward artifact dataflow).
 
 Contract:
 - Each step output gets an isolated directory exposed via `RUNDUCT_OUT_<NAME>`
@@ -11,38 +11,34 @@ Contract:
 """
 
 import graphlib
-import shutil
-import time
 from collections import defaultdict
 from collections.abc import Mapping
 from pathlib import Path
 
 from runduct.models import (
-    JSON,
     Event,
     PipelineKind,
     PipelineSpec,
     RunResult,
-    RunStatus,
     StepResult,
     StepSpec,
     StepStatus,
 )
-from runduct.runtime import OK_STATUSES, EventSink, run_step, schedule
+from runduct.runtime import (
+    OK_STATUSES,
+    EventSink,
+    execute_run,
+    resolve_target_step,
+    run_step,
+    schedule,
+)
 from runduct.state import (
     RunLayout,
     load_statuses,
+    reset_dir,
     resolve_run,
     setup_run,
 )
-
-
-def _clean_dir(path: Path) -> None:
-    if path.is_symlink():
-        path.unlink()
-    elif path.exists():
-        shutil.rmtree(path)
-    path.mkdir(parents=True, exist_ok=True)
 
 
 def _build_artifact_env(step: StepSpec, layout: RunLayout) -> dict[str, str]:
@@ -126,7 +122,7 @@ def _link_cached_step(
     )
 
 
-def run_dag(
+def run_artifact(
     spec: PipelineSpec,
     *,
     state_root: Path | None = None,
@@ -135,12 +131,10 @@ def run_dag(
     step: str | None = None,
     override_env: Mapping[str, str] | None = None,
 ) -> RunResult:
-    if spec.kind is not PipelineKind.DAG:
-        raise ValueError(f"run_dag requires a dag pipeline, got: {spec.kind}")
+    if spec.kind is not PipelineKind.ARTIFACT:
+        raise ValueError(f"run_artifact requires an artifact pipeline, got: {spec.kind}")
 
-    target = spec.step_map.get(step) if step is not None else None
-    if step is not None and target is None:
-        raise ValueError(f"Unknown step {step!r} in pipeline {spec.id!r}")
+    target = resolve_target_step(spec, step)
 
     if target is not None and target.inputs and resume_from is None:
         refs = ", ".join(f"{k}<-{v}" for k, v in target.inputs.items())
@@ -175,17 +169,16 @@ def run_dag(
             )
 
     layout = setup_run(spec, state_root=state_root)
+    layout.clean_prior_work()
     layout.artifacts_dir.mkdir(parents=True, exist_ok=True)
 
-    t0 = time.monotonic()
-
-    with EventSink(layout, json_stream=json_stream) as sink:
+    def body(sink: EventSink) -> tuple[StepResult, ...]:
         def execute(s: StepSpec) -> StepResult:
             out_dirs = tuple(layout.artifact_dir(s.name, out) for out in s.outputs)
 
-            def clean_outputs(_: int) -> None:
+            def reset_outputs(_: int) -> None:
                 for d in out_dirs:
-                    _clean_dir(d)
+                    reset_dir(d)
 
             return run_step(
                 s,
@@ -194,20 +187,8 @@ def run_dag(
                 sink,
                 override_env=override_env,
                 extra_env=_build_artifact_env(s, layout),
-                before_attempt=clean_outputs,
+                before_attempt=reset_outputs,
             )
-
-        started_fields: dict[str, JSON] = {
-            "pipeline_id": spec.id,
-            "kind": str(spec.kind),
-            "run_dir": str(layout.run_dir),
-            "resume_from": prev_run_dir.name if prev_run_dir is not None else None,
-        }
-        if step is not None:
-            started_fields["step"] = step
-        if override_env:
-            started_fields["env_keys"] = [*sorted(override_env)]
-        sink.emit(Event.RUN_STARTED, **started_fields)
 
         if target is not None:
             preserved = (
@@ -216,7 +197,7 @@ def run_dag(
                 if prev_run_dir is not None
                 else frozenset()
             )
-            steps = (
+            return (
                 *(
                     _link_cached_step(s, prev_run_dir, layout, sink)
                     for s in spec.steps
@@ -224,32 +205,20 @@ def run_dag(
                 ),
                 execute(target),
             )
-        else:
-            def run(s: StepSpec) -> StepResult:
-                if prev_run_dir is not None and s.name in reusable:
-                    return _link_cached_step(s, prev_run_dir, layout, sink)
-                return execute(s)
 
-            steps = schedule(spec, run, layout, sink)
+        def run(s: StepSpec) -> StepResult:
+            if prev_run_dir is not None and s.name in reusable:
+                return _link_cached_step(s, prev_run_dir, layout, sink)
+            return execute(s)
 
-        duration = time.monotonic() - t0
-        status = (
-            RunStatus.SUCCEEDED
-            if all(r.status in OK_STATUSES for r in steps)
-            else RunStatus.FAILED
-        )
-        sink.emit(
-            Event.RUN_FINISHED,
-            pipeline_id=spec.id,
-            status=str(status),
-            duration=round(duration, 4),
-        )
+        return schedule(spec, run, layout, sink)
 
-    return RunResult(
-        run_id=layout.run_id,
-        pipeline_id=spec.id,
-        status=status,
-        run_dir=layout.run_dir,
-        duration=duration,
-        steps=steps,
+    return execute_run(
+        spec,
+        layout,
+        body,
+        json_stream=json_stream,
+        step=step,
+        resume_from=prev_run_dir.name if prev_run_dir is not None else None,
+        override_env=override_env,
     )

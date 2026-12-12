@@ -29,7 +29,7 @@ def _format_env(items: tuple[EnvItem, ...]) -> list[JSON]:
 
 class PipelineKind(StrEnum):
     SIMPLE = "simple"
-    DAG = "dag"
+    ARTIFACT = "artifact"
     STREAM = "stream"
 
 
@@ -60,21 +60,21 @@ class Event(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
-class ArtifactRef:
+class PortRef:
     step: str
     output: str
 
     @classmethod
     def from_str(cls, raw: str) -> Self:
-        """Parse an artifact reference in `<step>.<output>` format.
+        """Parse a port reference in `<step>.<output>` format.
 
-        >>> ArtifactRef.from_str("01_prepare.dataset")
-        ArtifactRef(step='01_prepare', output='dataset')
+        >>> PortRef.from_str("01_prepare.dataset")
+        PortRef(step='01_prepare', output='dataset')
         """
         step, sep, output = raw.partition(".")
         if not sep or not step or not output:
             raise ValueError(
-                f"Artifact reference must use '<step>.<output>' format, got: {raw!r}"
+                f"Port reference must use '<step>.<output>' format, got: {raw!r}"
             )
         return cls(step=step, output=output)
 
@@ -89,7 +89,7 @@ class StepSpec:
     entry: Path
     needs: tuple[str, ...] = ()
     outputs: tuple[str, ...] = ()
-    inputs: Mapping[str, ArtifactRef] = field(default_factory=dict)
+    inputs: Mapping[str, PortRef] = field(default_factory=dict)
     env: tuple[EnvItem, ...] = ()
     timeout: float | None = None
     retries: int = 0
@@ -118,6 +118,8 @@ class PipelineSpec:
     env: tuple[EnvItem, ...] = ()
     max_workers: int = 4
     fail_fast: bool = True
+    timeout: float | None = None
+    retries: int = 0
     config_path: Path | None = None
 
     @property
@@ -138,6 +140,8 @@ class PipelineSpec:
             "config_path": str(self.config_path) if self.config_path else None,
             "max_workers": self.max_workers,
             "fail_fast": self.fail_fast,
+            "timeout": self.timeout,
+            "retries": self.retries,
             "env": _format_env(self.env),
             "steps": [s.to_json() for s in self.steps],
         }

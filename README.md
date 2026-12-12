@@ -13,7 +13,7 @@ Directory name `<type>@<name>` selects the execution model:
 | Type | Channel | Lifecycle | Resume |
 | :--- | :--- | :--- | :--- |
 | `simple` | Exit codes only | Sequential / DAG | No |
-| `dag` | Isolated artifact dirs (`RUNDUCT_OUT` -> `RUNDUCT_IN`) | Sequential / DAG | Yes (`--resume`) |
+| `artifact` | Isolated artifact dirs (`RUNDUCT_OUT` -> `RUNDUCT_IN`) | Sequential / DAG | Yes (`--resume`) |
 | `stream` | `os.pipe()` (`stdout -> stdin`) & `mkfifo()` | All concurrent | No |
 
 ## Layout & Config
@@ -30,8 +30,10 @@ Optional `pipeline.yaml`:
 
 ```yaml
 description: Example pipeline
-max_workers: 4           # simple/dag (default: 4)
+max_workers: 4           # simple/artifact (default: 4)
 fail_fast: true          # default: true
+timeout: 120             # Pipeline default timeout in seconds (steps may override or set null)
+retries: 1               # Pipeline default retries (simple/artifact only; steps may override)
 env:                     # Evaluated in order: str forwards from host (not persisted), mapping sets literal
   - LOG_LEVEL: info
   - LOG_LEVEL
@@ -41,7 +43,7 @@ steps:
     outputs: [left, right]
     env: [API_TOKEN, { MODE: fast }]
     timeout: 60
-    retries: 1           # simple/dag only
+    retries: 2
   02_left:
     inputs: { src: 01_split.left }
     outputs: [res]
@@ -50,9 +52,10 @@ steps:
 ```
 
 - `inputs` implicitly add `needs`. `simple` forbids `inputs`/`outputs`; `stream` forbids `needs`, `retries > 0`, unconsumed outputs, and fan-out on the same port.
+- Each step runs with an isolated writable `cwd` at `<run_dir>/work/<step>/` (recreated cleanly before every retry attempt).
 - Steps inherit a minimal host baseline (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `TZ`, `TERM`), then `env` lists, `--env` overrides (only keys logged), and `RUNDUCT_*`:
-  - Common: `RUNDUCT_PIPELINE`, `RUNDUCT_RUN_ID`, `RUNDUCT_STEP`, `RUNDUCT_RUN_DIR`
-  - `dag`: `RUNDUCT_OUT_<PORT>` / `RUNDUCT_IN_<PORT>` (plus `RUNDUCT_OUT` / `RUNDUCT_IN` for `default`)
+  - Common: `RUNDUCT_PIPELINE`, `RUNDUCT_RUN_ID`, `RUNDUCT_STEP`, `RUNDUCT_RUN_DIR`, `RUNDUCT_STEP_DIR` (read-only step dir), `RUNDUCT_WORK_DIR` (step `cwd`)
+  - `artifact`: `RUNDUCT_OUT_<PORT>` / `RUNDUCT_IN_<PORT>` (plus `RUNDUCT_OUT` / `RUNDUCT_IN` for `default`)
   - `stream`: `default -> default` wires `stdout -> stdin`; named FIFOs expose `RUNDUCT_PIPE_OUT_<PORT>` / `RUNDUCT_PIPE_IN_<PORT>` (plus `RUNDUCT_PIPE_{OUT,IN}`)
 
 ## CLI
@@ -64,7 +67,7 @@ runduct run <pipeline_dir> [--json] [--resume <run_id|latest>] [--step STEP] [--
 runduct runs <pipeline_dir | type@name> [--json]
 ```
 
-- `--step STEP` (`simple`/`dag`): run a single step; on `dag`, steps with upstream `inputs` require `--resume`.
+- `--step STEP` (`simple`/`artifact`): run a single step; on `artifact`, steps with upstream `inputs` require `--resume`.
 - `--env KEY=VALUE` (repeatable): runtime env override without declaring in `pipeline.yaml`.
 
 ## State
@@ -75,19 +78,20 @@ Root precedence: `$RUNDUCT_STATE` > `/var/lib/runduct` (root) > `$XDG_STATE_HOME
 <state_root>/runs/<type>@<name>/<run_id>/
 ├── spec.json | events.jsonl
 ├── logs/<step>.{stdout,stderr}
-├── artifacts/<step>/<output>/    # dag (symlinks on --resume)
+├── work/<step>/                  # Writable step cwd (cleaned unconditionally for simple; latest run only for artifact/stream)
+├── artifacts/<step>/<output>/    # artifact (symlinks on --resume)
 └── pipes/<step>.<output>         # stream FIFOs
 ```
 
 ## Isolation (systemd)
 
-Templates in `systemd/` (`runduct@.service` for `simple`/`dag`, `runduct-stream@.service` for `stream`) delegate sandboxing to systemd (`DynamicUser=yes`, `StateDirectory=runduct/%i`, `ProtectHome=yes`, `ProtectSystem=strict`, `KillMode=mixed`):
+Templates in `systemd/` (`runduct@.service` for `simple`/`artifact`, `runduct-stream@.service` for `stream`) delegate sandboxing to systemd (`DynamicUser=yes`, `StateDirectory=runduct/%i`, `ProtectHome=yes`, `ProtectSystem=strict`, `KillMode=mixed`):
 
 ```bash
 sudo cp systemd/runduct@.service systemd/runduct-stream@.service /etc/systemd/system/
 # Edit /path-to/runduct and /path-to/pipelines in the templates
 sudo systemctl daemon-reload
-sudo systemctl start runduct@dag@gpu-train.service
+sudo systemctl start runduct@artifact@gpu-train.service
 ```
 
 - Customize secrets or extra permissions per unit via `systemctl edit <unit>` (`EnvironmentFile=`, `LoadCredential=`, `ReadWritePaths=`, `PrivateNetwork=yes`).

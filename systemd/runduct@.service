@@ -1,12 +1,12 @@
-# Oneshot systemd template for finite runduct pipelines (simple@* and dag@*).
+# Oneshot systemd template for finite runduct pipelines (simple@* and artifact@*).
 #
 # Usage:
 #   cp systemd/runduct@.service /etc/systemd/system/
 #   systemctl daemon-reload
-#   systemctl start runduct@dag@gpu-train.service
+#   systemctl start runduct@artifact@gpu-train.service
 #
 # Customize binary path, extra writable paths, devices, network, or secrets via drop-ins:
-#   systemctl edit runduct@dag@gpu-train.service
+#   systemctl edit runduct@artifact@gpu-train.service
 #
 # Example drop-in:
 #   [Service]

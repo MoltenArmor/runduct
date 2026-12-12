@@ -32,12 +32,13 @@ from ludic.catalog.pages import Body, Head, HtmlPage
 from ludic.catalog.typography import Code, CodeBlock, Paragraph
 from ludic.components import Blank, Component, ComponentStrict
 from ludic.html import dialog, div, header, main, pre
+from ludic.styles.types import CSSProperties
 from ludic.types import AnyChildren, NoChildren
 
 from runduct_web.layout import layer_steps
 from runduct_web.models import (
     JournalBatch,
-    JournalEntry,
+    PipelineKind,
     PipelineView,
     RunView,
     StepLogs,
@@ -49,6 +50,14 @@ from runduct_web.models import (
 
 def _url_id(pipeline_id: str) -> str:
     return quote(pipeline_id, safe="@-._~")
+
+
+def _format_conf_key(key: str) -> str:
+    return key.replace("_", " ").capitalize()
+
+
+def _format_timeout(timeout: float) -> str:
+    return f"{int(timeout)}s" if timeout.is_integer() else f"{timeout}s"
 
 
 def _step_button_cls(status: str | None) -> type[Button]:
@@ -65,20 +74,6 @@ def _step_button_cls(status: str | None) -> type[Button]:
             return ButtonWarning
         case _:
             return Button
-
-
-def _format_journal_entry(entry: JournalEntry) -> str:
-    if entry.ts is not None and entry.message is not None:
-        return f"{entry.ts}  {entry.message}"
-    if entry.message is not None:
-        return entry.message
-    if entry.ts is not None:
-        return entry.ts
-    return ""
-
-
-def _format_journal_lines(batch: JournalBatch) -> str:
-    return "\n".join(_format_journal_entry(entry) for entry in batch.entries)
 
 
 class StatusBannerAttrs(Attrs):
@@ -136,27 +131,16 @@ class UnitList(Component[NoChildren, UnitListAttrs]):
         content: AnyChildren = (
             Navigation(*items) if items else Paragraph("No pipelines found.")
         )
-        inner = Stack(
-            H3("Pipelines"),
-            content,
-            classes=["small"],
-        )
-        if self.attrs.get("oob", False):
-            return Box(
-                inner,
-                id="unit-list",
-                hx_get=units_url,
-                hx_trigger="every 5s",
-                hx_swap="outerHTML",
-                hx_swap_oob="outerHTML",
-            )
-        return Box(
-            inner,
+        box = Box(
+            Stack(H3("Pipelines"), content, classes=["small"]),
             id="unit-list",
             hx_get=units_url,
             hx_trigger="every 5s",
             hx_swap="outerHTML",
         )
+        if self.attrs.get("oob", False):
+            box.attrs["hx_swap_oob"] = "outerHTML"
+        return box
 
 
 class StatusPanelAttrs(Attrs):
@@ -175,7 +159,7 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
         pid = _url_id(pipeline.id)
 
         meta_items: list[tuple[str, str]] = [
-            ("Kind", pipeline.kind),
+            ("Kind", str(pipeline.kind)),
             ("Unit", pipeline.unit),
             ("Load", state.load),
             ("Root", str(pipeline.root)),
@@ -184,6 +168,21 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
             meta_items.append(("Started", state.active_enter))
         if state.exit_ts is not None:
             meta_items.append(("Exited", state.exit_ts))
+        if pipeline.kind is not PipelineKind.STREAM:
+            meta_items.append(
+                (_format_conf_key("max_workers"), str(pipeline.max_workers))
+            )
+        meta_items.append(
+            (_format_conf_key("fail_fast"), "true" if pipeline.fail_fast else "false")
+        )
+        if pipeline.timeout is not None:
+            meta_items.append(
+                (_format_conf_key("timeout"), _format_timeout(pipeline.timeout))
+            )
+        if pipeline.retries:
+            meta_items.append((_format_conf_key("retries"), str(pipeline.retries)))
+        if pipeline.env:
+            meta_items.append((_format_conf_key("env"), ", ".join(pipeline.env)))
 
         controls = Cluster(
             ButtonPrimary(
@@ -239,51 +238,64 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
             )
         )
 
+        panel = Stack(*children, id="pipeline-status", classes=["small"])
         if state.is_busy or self.attrs.get("force_poll", False):
-            return Stack(
-                *children,
-                id="pipeline-status",
+            panel.attrs["hx_get"] = f"/pipelines/{pid}/status?polling=1"
+            panel.attrs["hx_trigger"] = "every 2s"
+            panel.attrs["hx_swap"] = "outerHTML"
+        return panel
+
+
+class PopoverDialogAttrs(Attrs):
+    dialog_id: str
+    title: str
+    style: NotRequired[CSSProperties]
+
+
+class PopoverDialog(Component[AnyChildren, PopoverDialogAttrs]):
+    """Shared native HTML popover dialog chrome (header + close button + body)."""
+
+    @override
+    def render(self) -> dialog:
+        style: CSSProperties = {"margin": "auto", **self.attrs.get("style", {})}
+        return dialog(
+            Stack(
+                header(
+                    H3(self.attrs["title"], classes=["no-block-margin"]),
+                    Button(
+                        "Close",
+                        type="button",
+                        classes=["small"],
+                        popovertarget=self.attrs["dialog_id"],
+                        popovertargetaction="hide",
+                    ),
+                    classes=["cluster", "justify-space-between", "align-center"],
+                ),
+                *self.children,
                 classes=["small"],
-                hx_get=f"/pipelines/{pid}/status?polling=1",
-                hx_trigger="every 2s",
-                hx_swap="outerHTML",
-            )
-        return Stack(*children, id="pipeline-status", classes=["small"])
+            ),
+            id=self.attrs["dialog_id"],
+            attrs={"popover": "auto"},
+            classes=["box"],
+            style=style,
+        )
 
 
 class EnvDialog(Component[NoChildren, Attrs]):
     """Native HTML popover dialog for runtime env JSON, kept outside polled fragments."""
 
     @override
-    def render(self) -> dialog:
-        return dialog(
-            Stack(
-                header(
-                    H3("Runtime Env", classes=["no-block-margin"]),
-                    Button(
-                        "Close",
-                        type="button",
-                        classes=["small"],
-                        popovertarget="env-dialog",
-                        popovertargetaction="hide",
-                    ),
-                    classes=["cluster", "justify-space-between", "align-center"],
-                ),
-                Paragraph(
-                    "JSON object passed to Start, Restart, and single-step Run."
-                ),
-                TextAreaField(
-                    name="env_json",
-                    rows=6,
-                    cols=48,
-                    placeholder='{"KEY": "VALUE"}',
-                ),
-                classes=["small"],
+    def render(self) -> PopoverDialog:
+        return PopoverDialog(
+            Paragraph("JSON object passed to Start, Restart, and single-step Run."),
+            TextAreaField(
+                name="env_json",
+                rows=6,
+                cols=48,
+                placeholder='{"KEY": "VALUE"}',
             ),
-            id="env-dialog",
-            attrs={"popover": "auto"},
-            classes=["box"],
-            style={"margin": "auto"},
+            dialog_id="env-dialog",
+            title="Runtime Env",
         )
 
 
@@ -323,29 +335,87 @@ class StepScriptDialog(Component[NoChildren, Attrs]):
     """Native HTML popover dialog displaying a step's `run` entrypoint script."""
 
     @override
-    def render(self) -> dialog:
-        return dialog(
-            Stack(
-                header(
-                    H3("Step Script", classes=["no-block-margin"]),
-                    Button(
-                        "Close",
-                        type="button",
-                        classes=["small"],
-                        popovertarget="step-script-dialog",
-                        popovertargetaction="hide",
-                    ),
-                    classes=["cluster", "justify-space-between", "align-center"],
-                ),
-                div(Paragraph("Loading..."), id="step-script-body"),
-                classes=["small"],
-            ),
-            id="step-script-dialog",
-            attrs={"popover": "auto"},
-            classes=["box"],
+    def render(self) -> PopoverDialog:
+        return PopoverDialog(
+            div(Paragraph("Loading..."), id="step-script-body"),
+            dialog_id="step-script-dialog",
+            title="Step Script",
             style={
-                "margin": "auto",
                 "max-inline-size": "min(90vw, 100ch)",
+                "max-block-size": "85vh",
+                "overflow": "auto",
+            },
+        )
+
+
+class StepConfContentAttrs(Attrs):
+    pipeline_kind: PipelineKind
+    step: StepView
+
+
+class StepConfContent(Component[NoChildren, StepConfContentAttrs]):
+    @override
+    def render(self) -> Stack:
+        pipeline_kind = self.attrs["pipeline_kind"]
+        step = self.attrs["step"]
+
+        items: list[tuple[str, str]] = []
+        if pipeline_kind is not PipelineKind.STREAM:
+            items.append(
+                (
+                    _format_conf_key("needs"),
+                    ", ".join(step.needs) if step.needs else "(none)",
+                )
+            )
+        if pipeline_kind is not PipelineKind.SIMPLE:
+            items.append(
+                (
+                    _format_conf_key("inputs"),
+                    ", ".join(f"{k}<-{v}" for k, v in step.inputs.items())
+                    if step.inputs
+                    else "(none)",
+                )
+            )
+            items.append(
+                (
+                    _format_conf_key("outputs"),
+                    ", ".join(step.outputs) if step.outputs else "(none)",
+                )
+            )
+        items.append(
+            (
+                _format_conf_key("timeout"),
+                _format_timeout(step.timeout) if step.timeout is not None else "(none)",
+            )
+        )
+        if pipeline_kind is not PipelineKind.STREAM:
+            items.append((_format_conf_key("retries"), str(step.retries)))
+        items.append(
+            (
+                _format_conf_key("env"),
+                ", ".join(step.env) if step.env else "(none)",
+            )
+        )
+
+        return Stack(
+            Paragraph(Code(step.name)),
+            Pairs(*(x for k, v in items for x in (Key(k), Value(v)))),
+            classes=["small"],
+        )
+
+
+class StepConfDialog(Component[NoChildren, Attrs]):
+    """Native HTML popover dialog displaying a step's resolved configuration."""
+
+    @override
+    def render(self) -> PopoverDialog:
+        return PopoverDialog(
+            div(Paragraph("Loading..."), id="step-conf-body"),
+            dialog_id="step-conf-dialog",
+            title="Step Config",
+            style={
+                "min-inline-size": "min(85vw, 48ch)",
+                "max-inline-size": "min(90vw, 80ch)",
                 "max-block-size": "85vh",
                 "overflow": "auto",
             },
@@ -354,7 +424,7 @@ class StepScriptDialog(Component[NoChildren, Attrs]):
 
 class StepCardAttrs(Attrs):
     pipeline_id: str
-    pipeline_kind: str
+    pipeline_kind: PipelineKind
     step: StepView
     status: NotRequired[str | None]
     run_id: NotRequired[str | None]
@@ -387,7 +457,7 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
                 hx_swap="outerHTML",
             ),
             Button(
-                "Show",
+                "Code",
                 type="button",
                 classes=["small"],
                 popovertarget="step-script-dialog",
@@ -396,11 +466,21 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
                 hx_target="#step-script-body",
                 hx_swap="innerHTML",
             ),
+            Button(
+                "Conf",
+                type="button",
+                classes=["small"],
+                popovertarget="step-conf-dialog",
+                popovertargetaction="show",
+                hx_get=f"/pipelines/{pid}/steps/{sname}/conf",
+                hx_target="#step-conf-body",
+                hx_swap="innerHTML",
+            ),
         ]
-        if pipeline_kind != "stream":
+        if pipeline_kind is not PipelineKind.STREAM:
             run_url = (
                 f"/pipelines/{pid}/steps/{sname}/run?{urlencode({'run_id': run_id})}"
-                if run_id is not None and pipeline_kind == "dag"
+                if run_id is not None and pipeline_kind is PipelineKind.ARTIFACT
                 else f"/pipelines/{pid}/steps/{sname}/run"
             )
             buttons.append(
@@ -418,20 +498,22 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
             div(*buttons, classes=["cluster", "flex-end", "small"])
         ]
         if step.needs:
-            card_items.append(Paragraph("needs: ", Code(", ".join(step.needs))))
+            card_items.append(
+                Paragraph(f"{_format_conf_key('needs')}: ", Code(", ".join(step.needs)))
+            )
         if step.inputs:
             card_items.append(
                 Paragraph(
-                    "in: ",
+                    f"{_format_conf_key('inputs')}: ",
                     Code(", ".join(f"{k}<-{v}" for k, v in step.inputs.items())),
                 )
             )
         if step.outputs:
-            card_items.append(Paragraph("out: ", Code(", ".join(step.outputs))))
-        if step.timeout is not None:
-            card_items.append(Paragraph(f"timeout: {step.timeout}s"))
-        if step.retries:
-            card_items.append(Paragraph(f"retries: {step.retries}"))
+            card_items.append(
+                Paragraph(
+                    f"{_format_conf_key('outputs')}: ", Code(", ".join(step.outputs))
+                )
+            )
 
         return Box(Stack(*card_items, classes=["tiny"]), classes=["small"])
 
@@ -440,7 +522,7 @@ class TopologyPanelAttrs(Attrs):
     pipeline: PipelineView
     runs: tuple[RunView, ...]
     selected_run: NotRequired[RunView | None]
-    step_statuses: Mapping[str, str]
+    step_to_status: Mapping[str, str]
     oob: NotRequired[bool]
 
 
@@ -450,7 +532,7 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
         pipeline = self.attrs["pipeline"]
         runs = self.attrs["runs"]
         selected_run = self.attrs.get("selected_run")
-        step_statuses = self.attrs["step_statuses"]
+        step_to_status = self.attrs["step_to_status"]
 
         pid = _url_id(pipeline.id)
         selected_run_id = selected_run.run_id if selected_run is not None else None
@@ -480,7 +562,7 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                             pipeline_id=pipeline.id,
                             pipeline_kind=pipeline.kind,
                             step=step,
-                            status=step_statuses.get(step.name),
+                            status=step_to_status.get(step.name),
                             run_id=selected_run_id,
                         )
                         for step in layer
@@ -488,14 +570,10 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                 )
             )
 
+        panel = Stack(*children, id="topology-panel", classes=["small"])
         if self.attrs.get("oob", False):
-            return Stack(
-                *children,
-                id="topology-panel",
-                classes=["small"],
-                hx_swap_oob="outerHTML",
-            )
-        return Stack(*children, id="topology-panel", classes=["small"])
+            panel.attrs["hx_swap_oob"] = "outerHTML"
+        return panel
 
 
 class StreamLogBoxAttrs(Attrs):
@@ -534,9 +612,10 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
                 if message is not None
                 else "Click any step above to inspect its stdout and stderr."
             )
+            box = Box(content, id="step-logs")
             if self.attrs.get("oob", False):
-                return Box(content, id="step-logs", hx_swap_oob="outerHTML")
-            return Box(content, id="step-logs")
+                box.attrs["hx_swap_oob"] = "outerHTML"
+            return box
 
         pid = _url_id(self.attrs["pipeline_id"])
         sname = _url_id(step_logs.step)
@@ -575,15 +654,12 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
                 StreamLogBox(text=step_logs.stderr),
             )
         )
+        box = Box(Stack(*children, classes=["small"]), id="step-logs")
         if self.attrs.get("is_live", False):
-            return Box(
-                Stack(*children, classes=["small"]),
-                id="step-logs",
-                hx_get=logs_url,
-                hx_trigger="every 2s",
-                hx_swap="outerHTML",
-            )
-        return Box(Stack(*children, classes=["small"]), id="step-logs")
+            box.attrs["hx_get"] = logs_url
+            box.attrs["hx_trigger"] = "every 2s"
+            box.attrs["hx_swap"] = "outerHTML"
+        return box
 
 
 class JournalPollerAttrs(Attrs):
@@ -596,31 +672,21 @@ class JournalPollerAttrs(Attrs):
 class JournalPoller(Component[NoChildren, JournalPollerAttrs]):
     @override
     def render(self) -> div:
-        oob = self.attrs.get("oob", False)
-        if not self.attrs["is_busy"]:
-            return (
-                div(id="journal-poller", hx_swap_oob="outerHTML")
-                if oob
-                else div(id="journal-poller")
+        el = div(id="journal-poller")
+        if self.attrs["is_busy"]:
+            pid = _url_id(self.attrs["pipeline_id"])
+            cursor = self.attrs.get("cursor")
+            params = (
+                {"poll": "1", "cursor": cursor}
+                if cursor is not None
+                else {"poll": "1"}
             )
-        pid = _url_id(self.attrs["pipeline_id"])
-        cursor = self.attrs.get("cursor")
-        params = {"poll": "1", "cursor": cursor} if cursor is not None else {"poll": "1"}
-        url = f"/pipelines/{pid}/logs?{urlencode(params)}"
-        if oob:
-            return div(
-                id="journal-poller",
-                hx_get=url,
-                hx_trigger="every 2s",
-                hx_swap="outerHTML",
-                hx_swap_oob="outerHTML",
-            )
-        return div(
-            id="journal-poller",
-            hx_get=url,
-            hx_trigger="every 2s",
-            hx_swap="outerHTML",
-        )
+            el.attrs["hx_get"] = f"/pipelines/{pid}/logs?{urlencode(params)}"
+            el.attrs["hx_trigger"] = "every 2s"
+            el.attrs["hx_swap"] = "outerHTML"
+        if self.attrs.get("oob", False):
+            el.attrs["hx_swap_oob"] = "outerHTML"
+        return el
 
 
 class JournalPanelAttrs(Attrs):
@@ -651,9 +717,7 @@ class JournalPanel(Component[NoChildren, JournalPanelAttrs]):
         ]
         if batch.error is not None:
             children.append(MessageWarning(Title("journalctl unavailable"), batch.error))
-        content = (
-            _format_journal_lines(batch) if batch.entries else "(no journal entries)"
-        )
+        content = batch.format() if batch.entries else "(no journal entries)"
         children.append(
             CodeBlock(content, id="journal-lines", remove_whitespaces=False)
         )
@@ -685,21 +749,13 @@ class JournalPollResult(Component[NoChildren, JournalPollResultAttrs]):
         )
         if not batch.entries:
             return poller
-        if self.attrs["had_cursor"]:
-            return Blank(
-                poller,
-                pre(
-                    "\n" + _format_journal_lines(batch),
-                    id="journal-lines",
-                    hx_swap_oob="beforeend",
-                ),
-            )
+        had_cursor = self.attrs["had_cursor"]
         return Blank(
             poller,
             pre(
-                _format_journal_lines(batch),
+                ("\n" if had_cursor else "") + batch.format(),
                 id="journal-lines",
-                hx_swap_oob="innerHTML",
+                hx_swap_oob="beforeend" if had_cursor else "innerHTML",
             ),
         )
 
@@ -709,7 +765,7 @@ class StatusUpdateAttrs(Attrs):
     state: UnitState
     runs: tuple[RunView, ...]
     selected_run: NotRequired[RunView | None]
-    step_statuses: Mapping[str, str]
+    step_to_status: Mapping[str, str]
     pipelines: tuple[PipelineView, ...]
     unit_to_state: Mapping[str, UnitState]
     action_error: NotRequired[str | None]
@@ -733,7 +789,7 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
                 pipeline=pipeline,
                 runs=self.attrs["runs"],
                 selected_run=self.attrs.get("selected_run"),
-                step_statuses=self.attrs["step_statuses"],
+                step_to_status=self.attrs["step_to_status"],
                 oob=True,
             ),
             UnitList(
@@ -761,7 +817,7 @@ class PipelineDetailAttrs(Attrs):
     state: UnitState
     runs: tuple[RunView, ...]
     selected_run: NotRequired[RunView | None]
-    step_statuses: Mapping[str, str]
+    step_to_status: Mapping[str, str]
     step_logs: NotRequired[StepLogs | None]
     step_logs_live: NotRequired[bool]
     journal: JournalBatch
@@ -779,7 +835,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                     pipeline=pipeline,
                     runs=self.attrs["runs"],
                     selected_run=self.attrs.get("selected_run"),
-                    step_statuses=self.attrs["step_statuses"],
+                    step_to_status=self.attrs["step_to_status"],
                 ),
                 StepLogsPanel(
                     pipeline_id=pipeline.id,
@@ -794,6 +850,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
             ),
             EnvDialog(),
             StepScriptDialog(),
+            StepConfDialog(),
             id="main",
         )
 

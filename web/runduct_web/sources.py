@@ -6,22 +6,32 @@ import os
 import secrets
 import subprocess
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import cast
+from typing import Self, TypedDict, cast
 
 from runduct_web.models import (
     JournalBatch,
     JournalEntry,
+    JournalRecord,
+    PipelinePayload,
     PipelineView,
+    RunPayload,
     RunView,
     StepLogs,
     StepScript,
-    StepView,
     UnitAction,
+    UnitListEntry,
     UnitState,
     WebConfig,
 )
+
+
+class _EventRecord(TypedDict):
+    event: str
+    step: str
+    status: str
+
 
 _SHOW_PROPS = (
     "LoadState,ActiveState,SubState,Result,"
@@ -30,10 +40,10 @@ _SHOW_PROPS = (
 _UNIT_PATTERNS = ("runduct@*.service", "runduct-stream@*.service")
 
 
-def _non_empty(value: object) -> str | None:
+def _strip_or_none(value: str | None) -> str | None:
     if value is None:
         return None
-    text = str(value).strip()
+    text = value.strip()
     return text if text else None
 
 
@@ -53,62 +63,14 @@ def _run_cmd(
     )
 
 
-def _parse_step(raw: Mapping[str, object]) -> StepView:
-    raw_inputs = raw.get("inputs")
-    inputs: dict[str, str] = (
-        {str(k): str(v) for k, v in raw_inputs.items()}
-        if isinstance(raw_inputs, Mapping)
-        else {}
-    )
-    raw_entry = raw.get("entry")
-    raw_needs = raw.get("needs")
-    raw_outputs = raw.get("outputs")
-    raw_timeout = raw.get("timeout")
-    raw_retries = raw.get("retries")
-    return StepView(
-        name=str(raw["name"]),
-        entry=Path(str(raw_entry)) if isinstance(raw_entry, str) else None,
-        needs=tuple(str(x) for x in raw_needs) if isinstance(raw_needs, list) else (),
-        outputs=(
-            tuple(str(x) for x in raw_outputs) if isinstance(raw_outputs, list) else ()
-        ),
-        inputs=inputs,
-        timeout=float(raw_timeout) if isinstance(raw_timeout, (int, float)) else None,
-        retries=int(raw_retries) if isinstance(raw_retries, int) else 0,
-    )
-
-
-def _parse_pipeline(raw: Mapping[str, object]) -> PipelineView:
-    raw_steps = raw.get("steps")
-    raw_cfg = raw.get("config_path")
-    raw_workers = raw.get("max_workers")
-    return PipelineView(
-        id=str(raw["id"]),
-        kind=str(raw["kind"]),
-        name=str(raw["name"]),
-        description=_non_empty(raw.get("description")),
-        root=Path(str(raw["root"])),
-        config_path=Path(str(raw_cfg)) if isinstance(raw_cfg, str) else None,
-        max_workers=int(raw_workers) if isinstance(raw_workers, int) else 4,
-        fail_fast=bool(raw.get("fail_fast", True)),
-        steps=(
-            tuple(_parse_step(s) for s in raw_steps if isinstance(s, Mapping))
-            if isinstance(raw_steps, list)
-            else ()
-        ),
-    )
-
-
 def fetch_pipelines(cfg: WebConfig) -> tuple[PipelineView, ...]:
     """Scan pipelines_dir via `runduct list --json`."""
     proc = _run_cmd((cfg.runduct_bin, "list", str(cfg.pipelines_dir), "--json"))
     if proc.returncode != 0:
-        msg = _non_empty(proc.stderr) or f"runduct list exited with {proc.returncode}"
+        msg = _strip_or_none(proc.stderr) or f"runduct list exited with {proc.returncode}"
         raise RuntimeError(msg)
-    raw = cast(object, json.loads(proc.stdout))
-    if not isinstance(raw, list):
-        raise TypeError("Expected JSON list from runduct list --json")
-    return tuple(_parse_pipeline(item) for item in raw if isinstance(item, Mapping))
+    raw = cast(list[PipelinePayload], cast(object, json.loads(proc.stdout)))
+    return tuple(PipelineView.from_json(item) for item in raw)
 
 
 def fetch_unit_states(units: tuple[str, ...]) -> Mapping[str, UnitState]:
@@ -129,28 +91,18 @@ def fetch_unit_states(units: tuple[str, ...]) -> Mapping[str, UnitState]:
             )
         )
     except OSError as exc:
-        return {u: UnitState(unit=u, active="unknown", sub=str(exc)) for u in units}
+        return {u: UnitState.unknown(u, str(exc)) for u in units}
 
     if proc.returncode != 0:
-        err = _non_empty(proc.stderr) or f"exit {proc.returncode}"
-        return {u: UnitState(unit=u, active="unknown", sub=err) for u in units}
+        err = _strip_or_none(proc.stderr) or f"exit {proc.returncode}"
+        return {u: UnitState.unknown(u, err) for u in units}
 
     unit_to_state: dict[str, UnitState] = {}
     if proc.stdout.strip():
-        raw = cast(object, json.loads(proc.stdout))
-        if isinstance(raw, list):
-            for entry in raw:
-                if not isinstance(entry, Mapping):
-                    continue
-                if not isinstance(name := entry.get("unit"), str):
-                    continue
-                unit_to_state[name] = UnitState(
-                    unit=name,
-                    load=_non_empty(entry.get("load")) or "not-loaded",
-                    active=_non_empty(entry.get("active")) or "inactive",
-                    sub=_non_empty(entry.get("sub")) or "dead",
-                    description=_non_empty(entry.get("description")),
-                )
+        raw = cast(list[UnitListEntry], cast(object, json.loads(proc.stdout)))
+        unit_to_state = {
+            entry["unit"]: UnitState.from_list_entry(entry) for entry in raw
+        }
 
     return {u: unit_to_state.get(u, UnitState(unit=u)) for u in units}
 
@@ -171,109 +123,106 @@ def fetch_unit_state(unit: str) -> UnitState:
             )
         )
     except OSError as exc:
-        return UnitState(unit=unit, active="unknown", sub=str(exc))
+        return UnitState.unknown(unit, str(exc))
 
     if proc.returncode != 0:
-        err = _non_empty(proc.stderr) or f"exit {proc.returncode}"
-        return UnitState(unit=unit, active="unknown", sub=err)
+        err = _strip_or_none(proc.stderr) or f"exit {proc.returncode}"
+        return UnitState.unknown(unit, err)
 
-    props = {
-        k: v
-        for line in proc.stdout.splitlines()
-        if "=" in line
-        for k, _, v in (line.partition("="),)
-    }
-    return UnitState(
-        unit=unit,
-        load=_non_empty(props.get("LoadState")) or "not-loaded",
-        active=_non_empty(props.get("ActiveState")) or "inactive",
-        sub=_non_empty(props.get("SubState")) or "dead",
-        result=_non_empty(props.get("Result")),
-        active_enter=_non_empty(props.get("ActiveEnterTimestamp")),
-        exit_ts=_non_empty(props.get("ExecMainExitTimestamp")),
-        exit_status=_non_empty(props.get("ExecMainStatus")),
-        description=_non_empty(props.get("Description")),
-    )
+    return UnitState.from_show_output(unit, proc.stdout)
 
 
-def parse_env_json(raw: str | None) -> dict[str, str]:
-    """Parse optional JSON object `{KEY: VALUE}` from the WebUI Env textarea."""
-    if raw is None or not raw.strip():
-        return {}
-    try:
-        obj = cast(object, json.loads(raw))
-    except ValueError as exc:
-        raise ValueError(f"Invalid Env JSON: {exc}") from exc
-    if not isinstance(obj, dict):
-        raise TypeError('Env must be a JSON object, e.g. {"KEY": "VALUE"}')
-    env: dict[str, str] = {}
-    for k, v in obj.items():
-        if not isinstance(k, str) or not k or "=" in k or "\0" in k:
-            raise ValueError(f"Invalid environment variable name: {k!r}")
-        if not isinstance(v, str):
-            raise TypeError(
-                f"Env value for {k!r} must be a string, got {type(v).__name__}"
-            )
-        env[k] = v
-    return env
+@dataclass(frozen=True, slots=True)
+class OverrideEnv:
+    """One-shot systemd EnvironmentFile override (`override-<id>.env`)."""
 
+    step: str | None = None
+    resume: str | None = None
+    env: Mapping[str, str] = field(default_factory=dict)
 
-def _quote_env_value(value: str) -> str:
-    escaped = (
-        value.replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("\n", "\\n")
-        .replace("\r", "\\r")
-    )
-    return f'"{escaped}"'
+    @staticmethod
+    def _quote(value: str) -> str:
+        escaped = (
+            value.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+        )
+        return f'"{escaped}"'
 
+    @staticmethod
+    def path_for(env_dir: Path, pipeline_id: str) -> Path:
+        return env_dir / f"override-{pipeline_id}.env"
 
-def clear_override_env(env_dir: Path, pipeline_id: str) -> None:
-    """Remove any pending one-shot override env file for a pipeline."""
-    try:
-        (env_dir / f"override-{pipeline_id}.env").unlink()
-    except FileNotFoundError:
-        pass
-
-
-def write_override_env(
-    env_dir: Path,
-    pipeline_id: str,
-    *,
-    step: str | None = None,
-    resume: str | None = None,
-    env: Mapping[str, str] | None = None,
-) -> Path | None:
-    """Atomically write 0600 `/run/runduct/envs/override-<id>.env` for systemd EnvironmentFile."""
-    lines: list[str] = []
-    if step is not None:
-        lines.append(f"RUNDUCT_OVERRIDE_STEP={_quote_env_value(step)}")
-    if resume is not None:
-        lines.append(f"RUNDUCT_OVERRIDE_RESUME={_quote_env_value(resume)}")
-    if env:
-        encoded = json.dumps(dict(env), ensure_ascii=True)
-        lines.append(f"RUNDUCT_OVERRIDE_ENV={_quote_env_value(encoded)}")
-
-    if not lines:
-        clear_override_env(env_dir, pipeline_id)
-        return None
-
-    env_dir.mkdir(parents=True, exist_ok=True)
-    target = env_dir / f"override-{pipeline_id}.env"
-    tmp = env_dir / f".override-{pipeline_id}.{secrets.token_hex(4)}.tmp"
-    content = ("\n".join(lines) + "\n").encode("utf-8")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(fd, "wb") as fp:
-            fp.write(content)
-    except BaseException:
+    @classmethod
+    def from_env_json(
+        cls,
+        raw: str | None,
+        *,
+        step: str | None = None,
+        resume: str | None = None,
+    ) -> Self:
+        """Parse optional JSON object `{KEY: VALUE}` from the WebUI Env textarea."""
+        if raw is None or not raw.strip():
+            return cls(step=step, resume=resume)
         try:
-            tmp.unlink()
-        except OSError:
+            obj = cast(object, json.loads(raw))
+        except ValueError as exc:
+            raise ValueError(f"Invalid Env JSON: {exc}") from exc
+        if not isinstance(obj, dict):
+            raise TypeError('Env must be a JSON object, e.g. {"KEY": "VALUE"}')
+        env: dict[str, str] = {}
+        for k, v in obj.items():
+            if not isinstance(k, str) or not k or "=" in k or "\0" in k:
+                raise ValueError(f"Invalid environment variable name: {k!r}")
+            if not isinstance(v, str):
+                raise TypeError(
+                    f"Env value for {k!r} must be a string, got {type(v).__name__}"
+                )
+            env[k] = v
+        return cls(step=step, resume=resume, env=env)
+
+    def to_systemd_env(self) -> str:
+        lines: list[str] = []
+        if self.step is not None:
+            lines.append(f"RUNDUCT_OVERRIDE_STEP={self._quote(self.step)}")
+        if self.resume is not None:
+            lines.append(f"RUNDUCT_OVERRIDE_RESUME={self._quote(self.resume)}")
+        if self.env:
+            encoded = json.dumps(dict(self.env), ensure_ascii=True)
+            lines.append(f"RUNDUCT_OVERRIDE_ENV={self._quote(encoded)}")
+        return ("\n".join(lines) + "\n") if lines else ""
+
+    @classmethod
+    def clear(cls, env_dir: Path, pipeline_id: str) -> None:
+        """Remove any pending one-shot override env file for a pipeline."""
+        try:
+            cls.path_for(env_dir, pipeline_id).unlink()
+        except FileNotFoundError:
             pass
-        raise
-    os.replace(tmp, target)
-    return target
+
+    def write_to(self, env_dir: Path, pipeline_id: str) -> Path | None:
+        """Atomically write 0600 `override-<id>.env`, or clear if empty."""
+        text = self.to_systemd_env()
+        if not text:
+            self.clear(env_dir, pipeline_id)
+            return None
+
+        env_dir.mkdir(parents=True, exist_ok=True)
+        target = self.path_for(env_dir, pipeline_id)
+        tmp = env_dir / f".override-{pipeline_id}.{secrets.token_hex(4)}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as fp:
+                fp.write(text.encode("utf-8"))
+        except BaseException:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
+        os.replace(tmp, target)
+        return target
 
 
 def run_unit_action(unit: str, action: UnitAction) -> None:
@@ -285,7 +234,7 @@ def run_unit_action(unit: str, action: UnitAction) -> None:
     except OSError as exc:
         raise RuntimeError(str(exc)) from exc
     if proc.returncode != 0:
-        msg = _non_empty(proc.stderr) or f"systemctl {action} exited with {proc.returncode}"
+        msg = _strip_or_none(proc.stderr) or f"systemctl {action} exited with {proc.returncode}"
         raise RuntimeError(msg)
 
 
@@ -299,27 +248,8 @@ def fetch_runs(cfg: WebConfig, pipeline_id: str) -> tuple[RunView, ...]:
     if proc.returncode != 0 or not proc.stdout.strip():
         return ()
 
-    raw = cast(object, json.loads(proc.stdout))
-    if not isinstance(raw, list):
-        return ()
-
-    runs: list[RunView] = []
-    for item in raw:
-        if not isinstance(item, Mapping):
-            continue
-        dur = item.get("duration")
-        runs.append(
-            RunView(
-                run_id=str(item["run_id"]),
-                pipeline_id=str(item["pipeline_id"]),
-                status=str(item["status"]),
-                started_at=_non_empty(item.get("started_at")),
-                finished_at=_non_empty(item.get("finished_at")),
-                duration=float(dur) if isinstance(dur, (int, float)) else None,
-                run_dir=Path(str(item["run_dir"])),
-            )
-        )
-    return tuple(runs)
+    raw = cast(list[RunPayload], cast(object, json.loads(proc.stdout)))
+    return tuple(RunView.from_json(item) for item in raw)
 
 
 def load_step_statuses(run_dir: Path) -> Mapping[str, str]:
@@ -335,21 +265,18 @@ def load_step_statuses(run_dir: Path) -> Mapping[str, str]:
         if not line.strip():
             continue
         try:
-            ev = cast(object, json.loads(line))
+            ev = cast(_EventRecord, cast(object, json.loads(line)))
         except ValueError:
             continue
-        if not isinstance(ev, Mapping) or not isinstance(step := ev.get("step"), str):
-            continue
-        match ev.get("event"):
+        match ev["event"]:
             case "step_started":
-                step_to_status[step] = "running"
+                step_to_status[ev["step"]] = "running"
             case "step_finished":
-                if isinstance(st := ev.get("status"), str):
-                    step_to_status[step] = st
+                step_to_status[ev["step"]] = ev["status"]
             case "step_cached":
-                step_to_status[step] = "cached"
+                step_to_status[ev["step"]] = "cached"
             case "step_skipped":
-                step_to_status[step] = "skipped"
+                step_to_status[ev["step"]] = "skipped"
             case _:
                 pass
     return step_to_status
@@ -425,29 +352,6 @@ def read_step_script(
     )
 
 
-def _format_journal_ts(raw_us: object) -> str | None:
-    if not isinstance(raw_us, (str, int)):
-        return None
-    try:
-        dt = datetime.fromtimestamp(int(raw_us) / 1_000_000, tz=UTC)
-    except (ValueError, OSError):
-        return None
-    return dt.strftime("%Y-%m-%d %H:%M:%S")
-
-
-def _decode_journal_message(raw_msg: object) -> str | None:
-    if raw_msg is None:
-        return None
-    if isinstance(raw_msg, str):
-        return raw_msg
-    if isinstance(raw_msg, list):
-        try:
-            return bytes(int(b) for b in raw_msg).decode("utf-8", errors="replace")
-        except (ValueError, TypeError):
-            return str(raw_msg)
-    return str(raw_msg)
-
-
 def fetch_journal(
     unit: str,
     *,
@@ -474,7 +378,7 @@ def fetch_journal(
         return JournalBatch(entries=(), cursor=cursor, error=str(exc))
 
     if proc.returncode != 0:
-        err = _non_empty(proc.stderr) or f"journalctl exited with {proc.returncode}"
+        err = _strip_or_none(proc.stderr) or f"journalctl exited with {proc.returncode}"
         return JournalBatch(entries=(), cursor=cursor, error=err)
 
     entries: list[JournalEntry] = []
@@ -482,21 +386,7 @@ def fetch_journal(
     for line in proc.stdout.splitlines():
         if not line.strip():
             continue
-        try:
-            obj = cast(object, json.loads(line))
-        except ValueError:
-            continue
-        if not isinstance(obj, Mapping):
-            continue
-        cur = _non_empty(obj.get("__CURSOR"))
-        if cur is not None:
-            last_cursor = cur
-        entries.append(
-            JournalEntry(
-                ts=_format_journal_ts(obj.get("__REALTIME_TIMESTAMP")),
-                priority=_non_empty(obj.get("PRIORITY")),
-                message=_decode_journal_message(obj.get("MESSAGE")),
-                cursor=cur,
-            )
-        )
+        obj = cast(JournalRecord, cast(object, json.loads(line)))
+        last_cursor = obj["__CURSOR"]
+        entries.append(JournalEntry.from_record(obj))
     return JournalBatch(entries=tuple(entries), cursor=last_cursor)

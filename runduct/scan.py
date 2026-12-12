@@ -7,7 +7,7 @@ Conventions:
   executable `run` entrypoint.
 - `pipeline.yaml` is optional:
   - `simple`: defaults to lexicographical sequential control flow
-  - `dag`: defaults to lexicographical `default` artifact chaining (`RUNDUCT_OUT` -> `RUNDUCT_IN`)
+  - `artifact`: defaults to lexicographical `default` artifact chaining (`RUNDUCT_OUT` -> `RUNDUCT_IN`)
   - `stream`: defaults to lexicographical anonymous pipes (`stdout` -> `stdin`)
 """
 
@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TypedDict, cast
 
-from runduct.models import ArtifactRef, EnvItem, PipelineKind, PipelineSpec, StepSpec
+from runduct.models import EnvItem, PipelineKind, PipelineSpec, PortRef, StepSpec
 
 
 class StepYamlConf(TypedDict, total=False):
@@ -26,7 +26,7 @@ class StepYamlConf(TypedDict, total=False):
     outputs: list[str]
     inputs: dict[str, str]
     env: list[str | dict[str, object]]
-    timeout: int | float
+    timeout: int | float | None
     retries: int
 
 
@@ -34,6 +34,8 @@ class PipelineYamlConf(TypedDict, total=False):
     description: str
     max_workers: int
     fail_fast: bool
+    timeout: int | float | None
+    retries: int
     env: list[str | dict[str, object]]
     steps: dict[str, StepYamlConf | None]
 
@@ -57,7 +59,7 @@ def is_pipeline(dir_name: str) -> bool:
     return bool(sep and name and raw_kind in PipelineKind)
 
 
-def _freeze_env(raw: object) -> tuple[EnvItem, ...]:
+def _parse_env(raw: object) -> tuple[EnvItem, ...]:
     if raw is None:
         return ()
     if not isinstance(raw, list):
@@ -113,10 +115,53 @@ def scan_steps(root: Path) -> tuple[tuple[str, Path, Path], ...]:
     return tuple((d.name, d, d / "run") for d in dirs)
 
 
+def _parse_max_workers(raw: object) -> int:
+    if raw is None:
+        return 4
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise TypeError(f"max_workers must be an integer, got: {type(raw).__name__}")
+    if raw < 1:
+        raise ValueError(f"max_workers must be >= 1, got: {raw}")
+    return raw
+
+
+def _parse_fail_fast(raw: object) -> bool:
+    if raw is None:
+        return True
+    if not isinstance(raw, bool):
+        raise TypeError(f"fail_fast must be a boolean, got: {type(raw).__name__}")
+    return raw
+
+
+def _parse_timeout(raw: object, label: str) -> float | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise TypeError(f"timeout of {label} must be a number, got: {type(raw).__name__}")
+    if (timeout := float(raw)) <= 0:
+        raise ValueError(f"timeout of {label} must be > 0: {timeout}")
+    return timeout
+
+
+def _parse_retries(raw: object, kind: PipelineKind, label: str) -> int:
+    if raw is None:
+        return 0
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise TypeError(f"retries of {label} must be an integer, got: {type(raw).__name__}")
+    if raw < 0:
+        raise ValueError(f"retries of {label} must be >= 0: {raw}")
+    if kind is PipelineKind.STREAM and raw > 0:
+        raise ValueError(f"stream pipeline {label} does not support retries")
+    return raw
+
+
 def _build_steps(
     kind: PipelineKind,
     scanned: tuple[tuple[str, Path, Path], ...],
     conf: PipelineYamlConf,
+    *,
+    default_timeout: float | None = None,
+    default_retries: int = 0,
 ) -> tuple[StepSpec, ...]:
     if (raw_steps := conf.get("steps")) is None:
         last = len(scanned) - 1
@@ -128,15 +173,17 @@ def _build_steps(
                 needs=(scanned[idx - 1][0],) if idx > 0 else (),
                 outputs=(
                     ("default",)
-                    if kind is PipelineKind.DAG
+                    if kind is PipelineKind.ARTIFACT
                     or (kind is PipelineKind.STREAM and idx < last)
                     else ()
                 ),
                 inputs=(
-                    {"default": ArtifactRef(scanned[idx - 1][0], "default")}
-                    if kind in (PipelineKind.DAG, PipelineKind.STREAM) and idx > 0
+                    {"default": PortRef(scanned[idx - 1][0], "default")}
+                    if kind in (PipelineKind.ARTIFACT, PipelineKind.STREAM) and idx > 0
                     else {}
                 ),
+                timeout=default_timeout,
+                retries=default_retries,
             )
             for idx, (name, step_dir, entry) in enumerate(scanned)
         )
@@ -153,7 +200,7 @@ def _build_steps(
         )
         for name, _, _ in scanned
     }
-    consumed_streams: set[ArtifactRef] = set()
+    consumed_streams: set[PortRef] = set()
 
     def build_step(name: str, step_dir: Path, entry: Path) -> StepSpec:
         sc = raw_steps.get(name) or {}
@@ -162,11 +209,11 @@ def _build_steps(
 
         if kind is PipelineKind.SIMPLE and (outputs or raw_inputs):
             raise ValueError(
-                f"simple pipeline step {name!r} does not support inputs/outputs; use dag@<name>"
+                f"simple pipeline step {name!r} does not support inputs/outputs; use artifact@<name>"
             )
 
-        inputs: dict[str, ArtifactRef] = {
-            _assert_port(name, "input", str(port)): ArtifactRef.from_str(str(ref))
+        inputs: dict[str, PortRef] = {
+            _assert_port(name, "input", str(port)): PortRef.from_str(str(ref))
             for port, ref in raw_inputs.items()
         }
         for port, ref in inputs.items():
@@ -199,14 +246,16 @@ def _build_steps(
             dict.fromkeys((*explicit_needs, *(ref.step for ref in inputs.values())))
         )
 
-        if (
-            timeout := float(v) if (v := sc.get("timeout")) is not None else None
-        ) is not None and timeout <= 0:
-            raise ValueError(f"timeout of step {name!r} must be > 0: {timeout}")
-        if (retries := int(sc.get("retries", 0))) < 0:
-            raise ValueError(f"retries of step {name!r} must be >= 0: {retries}")
-        if kind is PipelineKind.STREAM and retries > 0:
-            raise ValueError(f"stream pipeline step {name!r} does not support retries")
+        timeout = (
+            _parse_timeout(sc["timeout"], f"step {name!r}")
+            if "timeout" in sc
+            else default_timeout
+        )
+        retries = (
+            _parse_retries(sc["retries"], kind, f"step {name!r}")
+            if "retries" in sc
+            else default_retries
+        )
 
         return StepSpec(
             name=name,
@@ -215,7 +264,7 @@ def _build_steps(
             needs=needs,
             outputs=outputs,
             inputs=inputs,
-            env=_freeze_env(sc.get("env")),
+            env=_parse_env(sc.get("env")),
             timeout=timeout,
             retries=retries,
         )
@@ -223,7 +272,7 @@ def _build_steps(
     steps = tuple(build_step(*item) for item in scanned)
     if kind is PipelineKind.STREAM:
         declared = {
-            ArtifactRef(name, out)
+            PortRef(name, out)
             for name, outs in step_to_outputs.items()
             for out in outs
         }
@@ -243,14 +292,14 @@ def scan_pipeline(root: Path) -> PipelineSpec:
         p for n in ("pipeline.yaml", "pipeline.yml") if (p := resolved / n).is_file()
     ]:
         case []:
-            cfg = None
-        case [cfg]:
+            config_path = None
+        case [config_path]:
             pass
         case err:
             raise ValueError(
                 f"Multiple pipeline configs found: {', '.join(map(str, err))}"
             )
-    conf = load_yaml(cfg) if cfg else PipelineYamlConf()
+    conf = load_yaml(config_path) if config_path else PipelineYamlConf()
 
     raw_desc: object = conf.get("description")
     if raw_desc is None:
@@ -262,10 +311,18 @@ def scan_pipeline(root: Path) -> PipelineSpec:
     else:
         description = raw_desc.strip() or None
 
-    if (max_workers := int(conf.get("max_workers", 4))) < 1:
-        raise ValueError(f"max_workers must be >= 1, got: {max_workers}")
+    max_workers = _parse_max_workers(conf.get("max_workers"))
+    fail_fast = _parse_fail_fast(conf.get("fail_fast"))
+    default_timeout = _parse_timeout(conf.get("timeout"), f"pipeline {name!r}")
+    default_retries = _parse_retries(conf.get("retries"), kind, f"pipeline {name!r}")
 
-    steps = _build_steps(kind, scan_steps(resolved), conf)
+    steps = _build_steps(
+        kind,
+        scan_steps(resolved),
+        conf,
+        default_timeout=default_timeout,
+        default_retries=default_retries,
+    )
     graphlib.TopologicalSorter({s.name: s.needs for s in steps}).prepare()
 
     return PipelineSpec(
@@ -274,10 +331,12 @@ def scan_pipeline(root: Path) -> PipelineSpec:
         root=resolved,
         steps=steps,
         description=description,
-        env=_freeze_env(conf.get("env")),
+        env=_parse_env(conf.get("env")),
         max_workers=max_workers,
-        fail_fast=bool(conf.get("fail_fast", True)),
-        config_path=cfg,
+        fail_fast=fail_fast,
+        timeout=default_timeout,
+        retries=default_retries,
+        config_path=config_path,
     )
 
 

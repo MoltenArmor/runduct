@@ -24,19 +24,17 @@ from pathlib import Path
 from typing import IO, Any
 
 from runduct.models import (
-    JSON,
-    ArtifactRef,
     Event,
     PipelineKind,
     PipelineSpec,
+    PortRef,
     RunResult,
-    RunStatus,
     StepResult,
     StepSpec,
     StepStatus,
 )
-from runduct.runtime import EventSink, build_step_env, killpg, killpg_many
-from runduct.state import RunLayout, setup_run
+from runduct.runtime import EventSink, build_step_env, execute_run, killpg, killpg_many
+from runduct.state import RunLayout, reset_dir, setup_run
 
 
 class _StopStream(BaseException):
@@ -45,7 +43,7 @@ class _StopStream(BaseException):
 
 def _build_pipe_env(
     step: StepSpec,
-    ref_to_fifo: dict[ArtifactRef, Path],
+    ref_to_fifo: dict[PortRef, Path],
 ) -> dict[str, str]:
     env: dict[str, str] = {}
     for port, ref in step.inputs.items():
@@ -55,7 +53,7 @@ def _build_pipe_env(
         if port == "default":
             env["RUNDUCT_PIPE_IN"] = str(fifo)
     for out in step.outputs:
-        if (fifo := ref_to_fifo.get(ArtifactRef(step.name, out))) is None:
+        if (fifo := ref_to_fifo.get(PortRef(step.name, out))) is None:
             continue
         env[f"RUNDUCT_PIPE_OUT_{out.replace('-', '_').upper()}"] = str(fifo)
         if out == "default":
@@ -66,10 +64,10 @@ def _build_pipe_env(
 def _setup_channels(
     spec: PipelineSpec,
     layout: RunLayout,
-) -> tuple[dict[str, int], dict[str, int], dict[ArtifactRef, Path]]:
+) -> tuple[dict[str, int], dict[str, int], dict[PortRef, Path]]:
     step_to_stdin: dict[str, int] = {}
     step_to_stdout: dict[str, int] = {}
-    ref_to_fifo: dict[ArtifactRef, Path] = {}
+    ref_to_fifo: dict[PortRef, Path] = {}
 
     for step in spec.steps:
         for port, ref in step.inputs.items():
@@ -108,20 +106,12 @@ def run_stream(
         raise ValueError(f"run_stream requires a stream pipeline, got: {spec.kind}")
 
     layout = setup_run(spec, state_root=state_root)
+    layout.clean_prior_work()
     step_to_stdin, step_to_stdout, ref_to_fifo = _setup_channels(spec, layout)
 
-    t0 = time.monotonic()
-    step_to_proc: dict[str, subprocess.Popen[bytes]] = {}
-
-    with EventSink(layout, json_stream=json_stream) as sink:
-        started_fields: dict[str, JSON] = {
-            "pipeline_id": spec.id,
-            "kind": str(spec.kind),
-            "run_dir": str(layout.run_dir),
-        }
-        if override_env:
-            started_fields["env_keys"] = [*sorted(override_env)]
-        sink.emit(Event.RUN_STARTED, **started_fields)
+    def body(sink: EventSink) -> tuple[StepResult, ...]:
+        t0 = time.monotonic()
+        step_to_proc: dict[str, subprocess.Popen[bytes]] = {}
 
         try:
             with ExitStack() as stack:
@@ -129,6 +119,8 @@ def run_stream(
                     stack.callback(os.close, fd)
 
                 for step in spec.steps:
+                    work_dir = layout.step_work_dir(step.name)
+                    reset_dir(work_dir)
                     stdin_target: int = step_to_stdin.get(step.name, subprocess.DEVNULL)
                     stdout_target: int | IO[bytes] = (
                         w_fd
@@ -143,7 +135,7 @@ def run_stream(
 
                     step_to_proc[step.name] = subprocess.Popen(
                         [str(step.entry)],
-                        cwd=step.root,
+                        cwd=work_dir,
                         env=build_step_env(
                             step,
                             spec,
@@ -231,25 +223,12 @@ def run_stream(
             for sig, handler in prev_handlers.items():
                 signal.signal(sig, handler)
 
-        steps = tuple(step_to_result[s.name] for s in spec.steps)
-        duration = time.monotonic() - t0
-        status = (
-            RunStatus.SUCCEEDED
-            if all(r.status is StepStatus.SUCCEEDED for r in steps)
-            else RunStatus.FAILED
-        )
-        sink.emit(
-            Event.RUN_FINISHED,
-            pipeline_id=spec.id,
-            status=str(status),
-            duration=round(duration, 4),
-        )
+        return tuple(step_to_result[s.name] for s in spec.steps)
 
-    return RunResult(
-        run_id=layout.run_id,
-        pipeline_id=spec.id,
-        status=status,
-        run_dir=layout.run_dir,
-        duration=duration,
-        steps=steps,
+    return execute_run(
+        spec,
+        layout,
+        body,
+        json_stream=json_stream,
+        override_env=override_env,
     )

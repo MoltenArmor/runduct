@@ -17,12 +17,15 @@ from typing import IO, Self
 from runduct.models import (
     JSON,
     Event,
+    PipelineKind,
     PipelineSpec,
+    RunResult,
+    RunStatus,
     StepResult,
     StepSpec,
     StepStatus,
 )
-from runduct.state import RunLayout
+from runduct.state import RunLayout, reset_dir
 
 BASE_ENV_KEYS = frozenset(
     {
@@ -173,6 +176,8 @@ def build_step_env(
         "RUNDUCT_RUN_ID": layout.run_id,
         "RUNDUCT_STEP": step.name,
         "RUNDUCT_RUN_DIR": str(layout.run_dir),
+        "RUNDUCT_STEP_DIR": str(step.root),
+        "RUNDUCT_WORK_DIR": str(layout.step_work_dir(step.name)),
     }
 
 
@@ -188,6 +193,7 @@ def run_step(
 ) -> StepResult:
     stdout_file = layout.stdout_file(step.name)
     stderr_file = layout.stderr_file(step.name)
+    work_dir = layout.step_work_dir(step.name)
     env = build_step_env(
         step, spec, layout, override_env=override_env, extra_env=extra_env
     )
@@ -200,6 +206,7 @@ def run_step(
 
     for attempt in range(1, step.retries + 2):
         attempts = attempt
+        reset_dir(work_dir)
         if before_attempt is not None:
             before_attempt(attempt)
         sink.emit(Event.STEP_STARTED, step=step.name, attempt=attempt)
@@ -208,7 +215,7 @@ def run_step(
         with open(stdout_file, mode) as out_fp, open(stderr_file, mode) as err_fp:
             proc = subprocess.Popen(
                 [str(step.entry)],
-                cwd=step.root,
+                cwd=work_dir,
                 env=env,
                 stdout=out_fp,
                 stderr=err_fp,
@@ -264,7 +271,7 @@ def schedule(
     layout: RunLayout,
     sink: EventSink,
 ) -> tuple[StepResult, ...]:
-    """Generic concurrent DAG scheduler shared by simple and dag executors."""
+    """Generic concurrent DAG scheduler shared by simple and artifact executors."""
     step_map = spec.step_map
     sorter = graphlib.TopologicalSorter({s.name: s.needs for s in spec.steps})
     sorter.prepare()
@@ -323,3 +330,63 @@ def schedule(
             tpe.shutdown(wait=False, cancel_futures=True)
 
     return tuple(step_to_result[s.name] for s in spec.steps)
+
+
+def resolve_target_step(spec: PipelineSpec, step: str | None) -> StepSpec | None:
+    if step is None:
+        return None
+    if (target := spec.step_map.get(step)) is None:
+        raise ValueError(f"Unknown step {step!r} in pipeline {spec.id!r}")
+    return target
+
+
+def execute_run(
+    spec: PipelineSpec,
+    layout: RunLayout,
+    body: Callable[[EventSink], tuple[StepResult, ...]],
+    *,
+    json_stream: bool = False,
+    step: str | None = None,
+    resume_from: str | None = None,
+    override_env: Mapping[str, str] | None = None,
+) -> RunResult:
+    """Shared run lifecycle: emit RUN_STARTED, invoke executor body, emit RUN_FINISHED."""
+    t0 = time.monotonic()
+
+    with EventSink(layout, json_stream=json_stream) as sink:
+        started_fields: dict[str, JSON] = {
+            "pipeline_id": spec.id,
+            "kind": str(spec.kind),
+            "run_dir": str(layout.run_dir),
+        }
+        if spec.kind is PipelineKind.ARTIFACT:
+            started_fields["resume_from"] = resume_from
+        if step is not None:
+            started_fields["step"] = step
+        if override_env:
+            started_fields["env_keys"] = [*sorted(override_env)]
+        sink.emit(Event.RUN_STARTED, **started_fields)
+
+        steps = body(sink)
+
+        duration = time.monotonic() - t0
+        status = (
+            RunStatus.SUCCEEDED
+            if all(r.status in OK_STATUSES for r in steps)
+            else RunStatus.FAILED
+        )
+        sink.emit(
+            Event.RUN_FINISHED,
+            pipeline_id=spec.id,
+            status=str(status),
+            duration=round(duration, 4),
+        )
+
+    return RunResult(
+        run_id=layout.run_id,
+        pipeline_id=spec.id,
+        status=status,
+        run_dir=layout.run_dir,
+        duration=duration,
+        steps=steps,
+    )

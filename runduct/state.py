@@ -10,13 +10,22 @@ State root precedence:
 import json
 import os
 import secrets
+import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import TypedDict, cast
 
-from runduct.models import JSON, Event, PipelineSpec, RunStatus, RunSummary, StepStatus
+from runduct.models import Event, PipelineSpec, RunStatus, RunSummary, StepStatus
+
+
+class _EventRecord(TypedDict):
+    event: str
+    ts: str
+    step: str
+    status: str
+    duration: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +44,10 @@ class RunLayout:
     def pipes_dir(self) -> Path:
         return self.run_dir / "pipes"
 
+    @property
+    def work_dir(self) -> Path:
+        return self.run_dir / "work"
+
     def stdout_file(self, step: str) -> Path:
         return self.logs_dir / f"{step}.stdout"
 
@@ -46,6 +59,29 @@ class RunLayout:
 
     def pipe_file(self, step: str, output: str) -> Path:
         return self.pipes_dir / f"{step}.{output}"
+
+    def step_work_dir(self, step: str) -> Path:
+        return self.work_dir / step
+
+    def clean_prior_work(self) -> None:
+        """Remove `work/` from older runs of the same pipeline, keeping only the current run."""
+        for sibling in self.run_dir.parent.iterdir():
+            if sibling != self.run_dir and sibling.is_dir():
+                remove_dir(sibling / "work")
+
+
+def remove_dir(path: Path) -> None:
+    """Remove any existing file, directory, or symlink at `path` (idempotent)."""
+    if path.is_symlink():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
+
+
+def reset_dir(path: Path) -> None:
+    """Remove any existing entry at `path` and recreate an empty directory."""
+    remove_dir(path)
+    path.mkdir(parents=True, exist_ok=True)
 
 
 def resolve_state_root() -> Path:
@@ -63,9 +99,17 @@ def resolve_state_root() -> Path:
     return Path.home() / ".local" / "state" / "runduct"
 
 
+def _normalize_state_root(state_root: Path | None) -> Path:
+    return (
+        state_root.expanduser().resolve()
+        if state_root is not None
+        else resolve_state_root()
+    )
+
+
 def setup_run(spec: PipelineSpec, state_root: Path | None = None) -> RunLayout:
     run_id = f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
-    run_dir = (state_root or resolve_state_root()) / "runs" / spec.id / run_id
+    run_dir = _normalize_state_root(state_root) / "runs" / spec.id / run_id
     (logs_dir := run_dir / "logs").mkdir(parents=True, exist_ok=False)
 
     layout = RunLayout(
@@ -87,7 +131,7 @@ def resolve_run(
     run_id: str,
     state_root: Path | None = None,
 ) -> Path:
-    runs_dir = (state_root or resolve_state_root()) / "runs" / pipeline_id
+    runs_dir = _normalize_state_root(state_root) / "runs" / pipeline_id
     if run_id == "latest":
         candidates = (
             sorted((p for p in runs_dir.iterdir() if p.is_dir()), key=lambda p: p.name)
@@ -111,17 +155,14 @@ def load_statuses(run_dir: Path) -> Mapping[str, StepStatus]:
     for line in events_path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
-        ev = cast(dict[str, JSON], cast(object, json.loads(line)))
-        if not isinstance(step := ev.get("step"), str):
-            continue
-        match ev.get("event"):
+        ev = cast(_EventRecord, cast(object, json.loads(line)))
+        match ev["event"]:
             case Event.STEP_FINISHED:
-                if isinstance(st := ev.get("status"), str):
-                    step_to_status[step] = StepStatus(st)
+                step_to_status[ev["step"]] = StepStatus(ev["status"])
             case Event.STEP_CACHED:
-                step_to_status[step] = StepStatus.CACHED
+                step_to_status[ev["step"]] = StepStatus.CACHED
             case Event.STEP_SKIPPED:
-                step_to_status[step] = StepStatus.SKIPPED
+                step_to_status[ev["step"]] = StepStatus.SKIPPED
             case _:
                 pass
     return step_to_status
@@ -137,18 +178,14 @@ def _load_summary(pipeline_id: str, run_dir: Path) -> RunSummary:
         for line in events_path.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
-            ev = cast(dict[str, JSON], cast(object, json.loads(line)))
-            match ev.get("event"):
+            ev = cast(_EventRecord, cast(object, json.loads(line)))
+            match ev["event"]:
                 case Event.RUN_STARTED:
-                    if isinstance(ts := ev.get("ts"), str):
-                        started_at = ts
+                    started_at = ev["ts"]
                 case Event.RUN_FINISHED:
-                    if isinstance(ts := ev.get("ts"), str):
-                        finished_at = ts
-                    if isinstance(st := ev.get("status"), str):
-                        status = RunStatus(st)
-                    if isinstance(dur := ev.get("duration"), (int, float)):
-                        duration = float(dur)
+                    finished_at = ev["ts"]
+                    status = RunStatus(ev["status"])
+                    duration = float(ev["duration"])
                 case _:
                     pass
 
@@ -167,7 +204,7 @@ def load_runs(
     pipeline_id: str,
     state_root: Path | None = None,
 ) -> tuple[RunSummary, ...]:
-    if not (runs_dir := (state_root or resolve_state_root()) / "runs" / pipeline_id).is_dir():
+    if not (runs_dir := _normalize_state_root(state_root) / "runs" / pipeline_id).is_dir():
         return ()
 
     return tuple(

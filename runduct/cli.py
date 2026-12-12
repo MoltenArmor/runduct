@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import cast
 
-from runduct.executors.dag import run_dag
+from runduct.executors.artifact import run_artifact
 from runduct.executors.simple import run_simple
 from runduct.executors.stream import run_stream
 from runduct.models import JSON, PipelineKind, PipelineSpec, RunStatus, RunSummary
@@ -67,7 +67,7 @@ def _resolve_override_str(cli_val: str | None, env_name: str) -> str | None:
     return None
 
 
-def _emit(data: JSON) -> None:
+def _write_json(data: JSON) -> None:
     sys.stdout.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
@@ -87,7 +87,11 @@ def _format_pipeline(spec: PipelineSpec) -> str:
             *((f"desc     : {spec.description}",) if spec.description else ()),
             f"root     : {spec.root}",
             f"config   : {spec.config_path or '(none, lexicographical default)'}",
-            f"workers  : {spec.max_workers}  fail_fast={spec.fail_fast}",
+            (
+                f"workers  : {spec.max_workers}  fail_fast={spec.fail_fast}"
+                f"{f'  timeout={spec.timeout}s' if spec.timeout is not None else ''}"
+                f"{f'  retries={spec.retries}' if spec.retries else ''}"
+            ),
             "steps    :",
             *(
                 f"  - {s.name:<22} needs=[{', '.join(s.needs)}]"
@@ -139,12 +143,12 @@ def main() -> None:
     s.add_argument(
         "--resume",
         metavar="RUN_ID",
-        help="dag only: resume from a previous run_id (or 'latest')",
+        help="artifact only: resume from a previous run_id (or 'latest')",
     )
     s.add_argument(
         "--step",
         metavar="STEP",
-        help="simple/dag only: execute a single step in isolation",
+        help="simple/artifact only: execute a single step in isolation",
     )
     s.add_argument(
         "--env",
@@ -164,14 +168,14 @@ def main() -> None:
         case "list":
             specs = scan_pipelines(Path(args.root))
             if args.json:
-                _emit([s.to_json() for s in specs])
+                _write_json([s.to_json() for s in specs])
             else:
                 print(_format_pipelines(specs))
 
         case "inspect":
             spec = scan_pipeline(Path(args.pipeline_dir))
             if args.json:
-                _emit(spec.to_json())
+                _write_json(spec.to_json())
             else:
                 print(_format_pipeline(spec))
 
@@ -194,8 +198,8 @@ def main() -> None:
                         step=step,
                         override_env=override_env,
                     ).status
-                case PipelineKind.DAG:
-                    status = run_dag(
+                case PipelineKind.ARTIFACT:
+                    status = run_artifact(
                         spec,
                         json_stream=args.json,
                         resume_from=resume,
@@ -221,7 +225,7 @@ def main() -> None:
             )
             summaries = load_runs(pipeline_id := f"{kind}@{name}")
             if args.json:
-                _emit([r.to_json() for r in summaries])
+                _write_json([r.to_json() for r in summaries])
             else:
                 print(_format_runs(pipeline_id, summaries))
 
