@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eux
+
+python3 -m pip install \
+    --no-cache-dir \
+    --break-system-packages \
+    --only-binary=:all: \
+    --target /tmp/uv-dist \
+    uv
+
+install -d -m 0755 "$DESTDIR/usr/local/bin"
+install -m 0755 /tmp/uv-dist/bin/uv "$DESTDIR/usr/local/bin/uv"
+install -m 0755 /tmp/uv-dist/bin/uvx "$DESTDIR/usr/local/bin/uvx"
+rm -rf /tmp/uv-dist

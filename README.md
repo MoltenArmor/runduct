@@ -129,6 +129,8 @@ Build an immutable read-only EROFS DDI container (`runduct` + `runduct-web` + de
 
 ```bash
 mkosi build
+# Optional composable tool profiles (git, uv, make, mkosi):
+# mkosi --profile=git,uv,make,mkosi build
 sudo importctl -m import-raw --read-only ./mkosi.output/runduct_0.1.0.raw runduct
 sudo cp systemd/runduct.nspawn /etc/systemd/nspawn/runduct.nspawn
 # Edit /<path-to>/pipelines in /etc/systemd/nspawn/runduct.nspawn
@@ -137,5 +139,6 @@ sudo machinectl enable --now runduct
 ```
 
 - Requires a distribution providing Python `>= 3.14` (e.g. Fedora 43+, Debian testing, Arch); on Fedora, also add `systemd-networkd` to `Packages=` in `mkosi.conf`.
-- Runs with `PrivateUsers=managed` and `Volatile=overlay`; pipelines are mounted read-only at `/pipelines`, and state/cache persist via `Bind=/var/lib/runduct:/var/lib/runduct` and `Bind=/var/cache/runduct:/var/cache/runduct` (container units run under static user `runduct` via `sysusers.d` so dirs live directly under `/var/{lib,cache}/runduct/%i`).
+- Optional profiles in `mkosi.profiles/`: `git` (`git` + SSH client), `uv` (standalone `uv`/`uvx` in `/usr/local/bin`), `make`, and `mkosi` (`mkosi` + distro package manager & disk tools for ToolsTree/image builds; point `WorkspaceDirectory`/`CacheDirectory` to `$XDG_CACHE_HOME` so builds use disk instead of `/var` tmpfs).
+- Runs with `PrivateUsers=pick` and `Volatile=state` (immutable read-only EROFS `/` + writable `/var` tmpfs); pipelines are mounted read-only at `/pipelines`, and state/cache persist via `Bind=/var/lib/runduct:/var/lib/runduct:idmap` and `Bind=/var/cache/runduct:/var/cache/runduct:idmap` (container units run under static user `runduct` via `sysusers.d` so dirs live directly under `/var/{lib,cache}/runduct/%i`).
 - Inspect from host with `systemctl -M runduct status runduct-web.service` and `journalctl -M runduct`.
