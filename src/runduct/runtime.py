@@ -38,6 +38,16 @@ BASE_ENV_KEYS = frozenset(
         "TMPDIR",
         "TZ",
         "TERM",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+        "CACHE_DIRECTORY",
+        "RUNTIME_DIRECTORY",
+        "STATE_DIRECTORY",
+        "LOGS_DIRECTORY",
+        "CONFIGURATION_DIRECTORY",
     }
 )
 OK_STATUSES = frozenset({StepStatus.SUCCEEDED, StepStatus.CACHED})
