@@ -126,6 +126,7 @@ def run_artifact(
     spec: PipelineSpec,
     *,
     state_root: Path | None = None,
+    cache_root: Path | None = None,
     json_stream: bool = False,
     resume_from: str | None = None,
     step: str | None = None,
@@ -168,7 +169,7 @@ def run_artifact(
                 f"missing upstream artifacts ({', '.join(missing)})"
             )
 
-    layout = setup_run(spec, state_root=state_root)
+    layout = setup_run(spec, state_root=state_root, cache_root=cache_root)
     layout.clean_prior_work()
     layout.artifacts_dir.mkdir(parents=True, exist_ok=True)
 

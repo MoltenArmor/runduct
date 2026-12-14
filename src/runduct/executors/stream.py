@@ -106,13 +106,14 @@ def run_stream(
     spec: PipelineSpec,
     *,
     state_root: Path | None = None,
+    cache_root: Path | None = None,
     json_stream: bool = False,
     override_env: Mapping[str, str] | None = None,
 ) -> RunResult:
     if spec.kind is not PipelineKind.STREAM:
         raise ValueError(f"run_stream requires a stream pipeline, got: {spec.kind}")
 
-    layout = setup_run(spec, state_root=state_root)
+    layout = setup_run(spec, state_root=state_root, cache_root=cache_root)
     layout.clean_prior_work()
     step_to_stdin, step_to_stdout, ref_to_fifo = _setup_channels(spec, layout)
 
@@ -128,6 +129,7 @@ def run_stream(
                 for step in spec.steps:
                     work_dir = layout.step_work_dir(step.name)
                     reset_dir(work_dir)
+                    layout.step_cache_dir(step.name).mkdir(parents=True, exist_ok=True)
                     stdin_target: int = step_to_stdin.get(step.name, subprocess.DEVNULL)
                     stdout_target: int | IO[bytes] = (
                         w_fd

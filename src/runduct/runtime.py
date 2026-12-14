@@ -187,6 +187,7 @@ def build_step_env(
         "RUNDUCT_RUN_DIR": str(layout.run_dir),
         "RUNDUCT_STEP_DIR": str(step.root),
         "RUNDUCT_WORK_DIR": str(layout.step_work_dir(step.name)),
+        "RUNDUCT_CACHE_DIR": str(layout.step_cache_dir(step.name)),
     }
 
 
@@ -246,6 +247,7 @@ def run_step(
     stdout_file = layout.stdout_file(step.name)
     stderr_file = layout.stderr_file(step.name)
     work_dir = layout.step_work_dir(step.name)
+    cache_dir = layout.step_cache_dir(step.name)
     env = build_step_env(
         step, spec, layout, override_env=override_env, extra_env=extra_env
     )
@@ -259,6 +261,7 @@ def run_step(
     for attempt in range(1, step.retries + 2):
         attempts = attempt
         reset_dir(work_dir)
+        cache_dir.mkdir(parents=True, exist_ok=True)
         if before_attempt is not None:
             before_attempt(attempt)
         sink.emit(Event.STEP_STARTED, step=step.name, attempt=attempt)

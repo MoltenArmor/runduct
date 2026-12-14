@@ -1,10 +1,16 @@
 # pyright: standard
-"""State directory resolution and run layout persistence.
+"""State and cache directory resolution and run layout persistence.
 
 State root precedence:
 1. RUNDUCT_STATE environment variable (explicit override)
 2. root user (euid == 0): /var/lib/runduct
 3. non-root user: $XDG_STATE_HOME/runduct, defaulting to ~/.local/state/runduct
+
+Cache root precedence:
+1. RUNDUCT_CACHE environment variable (explicit override)
+2. CACHE_DIRECTORY environment variable (systemd CacheDirectory=; first ':'-separated path)
+3. root user (euid == 0): /var/cache/runduct
+4. non-root user: $XDG_CACHE_HOME/runduct, defaulting to ~/.cache/runduct
 """
 
 import json
@@ -35,6 +41,7 @@ class RunLayout:
     spec_path: Path
     events_path: Path
     logs_dir: Path
+    cache_dir: Path
 
     @property
     def artifacts_dir(self) -> Path:
@@ -62,6 +69,9 @@ class RunLayout:
 
     def step_work_dir(self, step: str) -> Path:
         return self.work_dir / step
+
+    def step_cache_dir(self, step: str) -> Path:
+        return self.cache_dir / step
 
     def clean_prior_work(self) -> None:
         """Remove `work/` from older runs of the same pipeline, keeping only the current run."""
@@ -102,10 +112,46 @@ def resolve_state_root(state_root: Path | None = None) -> Path:
     return Path.home() / ".local" / "state" / "runduct"
 
 
-def setup_run(spec: PipelineSpec, state_root: Path | None = None) -> RunLayout:
+def resolve_cache_root(cache_root: Path | None = None) -> Path:
+    if cache_root is not None:
+        return cache_root.expanduser().resolve()
+
+    if (raw := os.getenv("RUNDUCT_CACHE")) is not None:
+        if not (v := raw.strip()):
+            raise ValueError("Environment variable RUNDUCT_CACHE is set but empty")
+        return Path(v).expanduser().resolve()
+
+    if (raw := os.getenv("CACHE_DIRECTORY")) is not None and (
+        v := raw.split(":", 1)[0].strip()
+    ):
+        return Path(v).expanduser().resolve()
+
+    if os.geteuid() == 0:
+        return Path("/var/cache/runduct")
+
+    if (xdg := os.getenv("XDG_CACHE_HOME")) is not None and (v := xdg.strip()):
+        return Path(v).expanduser().resolve() / "runduct"
+
+    return Path.home() / ".cache" / "runduct"
+
+
+def setup_run(
+    spec: PipelineSpec,
+    state_root: Path | None = None,
+    cache_root: Path | None = None,
+) -> RunLayout:
     run_id = f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
-    run_dir = resolve_state_root(state_root) / "runs" / spec.id / run_id
+    resolved_state = resolve_state_root(state_root)
+    run_dir = resolved_state / "runs" / spec.id / run_id
     (logs_dir := run_dir / "logs").mkdir(parents=True, exist_ok=False)
+
+    effective_cache = (
+        resolved_state / "cache"
+        if cache_root is None
+        and state_root is not None
+        and os.getenv("RUNDUCT_CACHE") is None
+        else resolve_cache_root(cache_root)
+    )
 
     layout = RunLayout(
         run_id=run_id,
@@ -113,6 +159,7 @@ def setup_run(spec: PipelineSpec, state_root: Path | None = None) -> RunLayout:
         spec_path=run_dir / "spec.json",
         events_path=run_dir / "events.jsonl",
         logs_dir=logs_dir,
+        cache_dir=effective_cache / spec.id,
     )
     layout.spec_path.write_text(
         json.dumps(spec.to_json(), ensure_ascii=False, indent=2) + "\n",

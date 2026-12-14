@@ -52,9 +52,9 @@ steps:
 ```
 
 - `inputs` implicitly add `needs`. `simple` forbids `inputs`/`outputs`; `stream` forbids `needs`, `retries > 0`, unconsumed outputs, and fan-out on the same port.
-- Each step runs with an isolated writable `cwd` at `<run_dir>/work/<step>/` (recreated cleanly before every retry attempt).
-- Steps inherit a minimal host baseline (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `TZ`, `TERM`), then `env` lists, `--env` overrides (only keys logged), and `RUNDUCT_*`:
-  - Common: `RUNDUCT_PIPELINE`, `RUNDUCT_RUN_ID`, `RUNDUCT_STEP`, `RUNDUCT_RUN_DIR`, `RUNDUCT_STEP_DIR` (read-only step dir), `RUNDUCT_WORK_DIR` (step `cwd`)
+- Each step runs with an isolated writable `cwd` at `<run_dir>/work/<step>/` (recreated cleanly before every retry attempt) and a persistent per-step cache at `RUNDUCT_CACHE_DIR` (`<cache_root>/<type>@<name>/<step>/`, preserved across retries and runs).
+- Steps inherit a minimal host baseline (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `TZ`, `TERM`, `XDG_*`, and systemd `*_DIRECTORY`), then `env` lists, `--env` overrides (only keys logged), and `RUNDUCT_*`:
+  - Common: `RUNDUCT_PIPELINE`, `RUNDUCT_RUN_ID`, `RUNDUCT_STEP`, `RUNDUCT_RUN_DIR`, `RUNDUCT_STEP_DIR` (read-only step dir), `RUNDUCT_WORK_DIR` (step `cwd`), `RUNDUCT_CACHE_DIR` (persistent per-step cache)
   - `artifact`: `RUNDUCT_OUT_<PORT>` / `RUNDUCT_IN_<PORT>` (plus `RUNDUCT_OUT` / `RUNDUCT_IN` for `default`)
   - `stream`: `default -> default` wires `stdout -> stdin`; named FIFOs expose `RUNDUCT_PIPE_OUT_<PORT>` / `RUNDUCT_PIPE_IN_<PORT>` (plus `RUNDUCT_PIPE_{OUT,IN}`)
 
@@ -70,9 +70,11 @@ runduct runs <pipeline_dir | type@name> [--json]
 - `--step STEP` (`simple`/`artifact`): run a single step; on `artifact`, steps with upstream `inputs` require `--resume`.
 - `--env KEY=VALUE` (repeatable): runtime env override without declaring in `pipeline.yaml`.
 
-## State
+## State & Cache
 
-Root precedence: `$RUNDUCT_STATE` > `/var/lib/runduct` (root) > `$XDG_STATE_HOME/runduct` (`~/.local/state/runduct`).
+State root precedence: `$RUNDUCT_STATE` > `/var/lib/runduct` (root) > `$XDG_STATE_HOME/runduct` (`~/.local/state/runduct`).
+
+Cache root precedence: `$RUNDUCT_CACHE` > `$CACHE_DIRECTORY` (systemd `CacheDirectory=`) > `/var/cache/runduct` (root) > `$XDG_CACHE_HOME/runduct` (`~/.cache/runduct`).
 
 ```text
 <state_root>/runs/<type>@<name>/<run_id>/
@@ -81,6 +83,8 @@ Root precedence: `$RUNDUCT_STATE` > `/var/lib/runduct` (root) > `$XDG_STATE_HOME
 ├── work/<step>/                  # Writable step cwd (cleaned unconditionally for simple; latest run only for artifact/stream)
 ├── artifacts/<step>/<output>/    # artifact (symlinks on --resume)
 └── pipes/<step>.<output>         # stream FIFOs
+
+<cache_root>/<type>@<name>/<step>/  # Persistent per-step cache (RUNDUCT_CACHE_DIR, never cleaned by runduct)
 ```
 
 ## Isolation (systemd)

@@ -24,6 +24,7 @@ def run_simple(
     spec: PipelineSpec,
     *,
     state_root: Path | None = None,
+    cache_root: Path | None = None,
     json_stream: bool = False,
     step: str | None = None,
     override_env: Mapping[str, str] | None = None,
@@ -32,7 +33,7 @@ def run_simple(
         raise ValueError(f"run_simple requires a simple pipeline, got: {spec.kind}")
 
     target = resolve_target_step(spec, step)
-    layout = setup_run(spec, state_root=state_root)
+    layout = setup_run(spec, state_root=state_root, cache_root=cache_root)
 
     def body(sink: EventSink) -> tuple[StepResult, ...]:
         if target is not None:
