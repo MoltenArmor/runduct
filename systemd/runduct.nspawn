@@ -1,0 +1,24 @@
+# Trusted host nspawn configuration for the immutable runduct DDI container.
+#
+# Usage:
+#   sudo importctl -m import-raw --read-only ./mkosi.output/runduct_0.1.0.raw runduct
+#   sudo cp systemd/runduct.nspawn /etc/systemd/nspawn/runduct.nspawn
+#   # Edit /path-to/pipelines below (ensure /var/lib/runduct exists on the host)
+#   sudo machinectl enable --now runduct
+
+[Exec]
+Boot=yes
+NotifyReady=yes
+# Direct ID-map for 0:0 DDI under MountImage
+# (systemd v261: add PrivateUsersOwnership=auto under [Files]; v260: drop-in override -U)
+PrivateUsers=managed
+# Ephemeral writable memory overlay on top of the read-only EROFS root image
+Volatile=overlay
+
+[Files]
+Bind=/var/lib/runduct:/var/lib/runduct
+BindReadOnly=/path-to/pipelines:/pipelines
+
+[Network]
+VirtualEthernet=yes
+Port=tcp:8000:8000

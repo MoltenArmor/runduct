@@ -3,7 +3,7 @@
 Minimal **dumb-executor** pipeline runner built on OS primitives. Requires Python `>= 3.12` (POSIX).
 
 ```bash
-pip install -e .
+pip install -e ./src
 ```
 
 ## Models
@@ -105,10 +105,10 @@ sudo systemctl start runduct@artifact@gpu-train.service
 
 ## WebUI (optional)
 
-Standalone Ludic + HTMX WebUI in `web/` (`runduct-web`, requires Python `>= 3.14`), coupled strictly via CLI contracts (`runduct`, `systemctl`, `journalctl`):
+Standalone Ludic + HTMX WebUI in `src/web/` (`runduct-web`, requires Python `>= 3.14`), coupled strictly via CLI contracts (`runduct`, `systemctl`, `journalctl`):
 
 ```bash
-pip install -e ./web
+pip install -e ./src/web
 sudo cp systemd/runduct-web.service /etc/systemd/system/
 # Edit /path-to/runduct-web, /path-to/runduct, /path-to/pipelines
 sudo systemctl daemon-reload && sudo systemctl enable --now runduct-web.service
@@ -116,3 +116,20 @@ sudo systemctl daemon-reload && sudo systemctl enable --now runduct-web.service
 
 - Reads systemd-managed state (`RUNDUCT_STATE=/var/lib/runduct/<id>` via `CAP_DAC_READ_SEARCH`); CLI runs only appear if invoked with the same `RUNDUCT_STATE`.
 - **Env** dialog and per-step **Run** pass one-shot `RUNDUCT_OVERRIDE_{STEP,RESUME,ENV}` through `/run/runduct/envs/override-<id>.env` (`0600` via `UMask=0077`, auto-removed by `ExecStopPost`).
+
+## Container (mkosi / nspawn)
+
+Build an immutable read-only EROFS DDI container (`runduct` + `runduct-web` + dedicated container `systemd` PID 1) via `mkosi`:
+
+```bash
+mkosi build
+sudo importctl -m import-raw --read-only ./mkosi.output/runduct_0.1.0.raw runduct
+sudo cp systemd/runduct.nspawn /etc/systemd/nspawn/runduct.nspawn
+# Edit /path-to/pipelines in /etc/systemd/nspawn/runduct.nspawn
+sudo mkdir -p /var/lib/runduct
+sudo machinectl enable --now runduct
+```
+
+- Requires a distribution providing Python `>= 3.14` (e.g. Fedora 43+, Debian testing, Arch); on Fedora, also add `systemd-networkd` to `Packages=` in `mkosi.conf`.
+- Runs with `PrivateUsers=managed` and `Volatile=overlay`; pipelines are mounted read-only at `/pipelines` and state persists via `Bind=/var/lib/runduct:/var/lib/runduct` (container units run under static user `runduct` via `sysusers.d` so state dirs live directly in `/var/lib/runduct/%i`).
+- Inspect from host with `systemctl -M runduct status runduct-web.service` and `journalctl -M runduct`.

@@ -1,0 +1,22 @@
+[Unit]
+Description=runduct WebUI
+After=network-online.target
+Wants=network-online.target
+ConditionPathIsDirectory=/pipelines
+
+[Service]
+Type=exec
+ExecStart=/opt/runduct/.venv/bin/runduct-web /pipelines --runduct-bin /opt/runduct/.venv/bin/runduct --host 0.0.0.0 --port 8000
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5s
+RuntimeDirectory=runduct/envs
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+
+# Outer nspawn isolates the host; keep minimal intra-container write & capability bounds
+ProtectSystem=strict
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH

@@ -1,0 +1,27 @@
+[Unit]
+Description=runduct pipeline (%i)
+ConditionPathIsDirectory=/pipelines/%i
+
+[Service]
+Type=oneshot
+User=runduct
+ExecStart=/opt/runduct/.venv/bin/runduct run /pipelines/%i
+Environment=RUNDUCT_STATE=%S/runduct/%i
+EnvironmentFile=-/run/runduct/envs/override-%i.env
+ExecStopPost=+-rm -f /run/runduct/envs/override-%i.env
+ReadWritePaths=-/run/runduct/envs
+
+# Direct /var/lib/runduct/%i persistence (compatible with nspawn Bind=/var/lib/runduct)
+StateDirectory=runduct/%i
+StateDirectoryMode=0700
+UMask=0077
+
+# Graceful stop to main process first, then SIGKILL entire cgroup (no orphan leaks)
+KillMode=mixed
+TimeoutStopSec=15s
+
+# Outer nspawn isolates the host; lock each pipeline to its own state dir and private /tmp
+ProtectSystem=strict
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=

@@ -24,5 +24,12 @@ htmlcov/
 .idea/
 .vscode/
 
+# mkosi build & cache artifacts
+mkosi.builddir/
+mkosi.cache/
+mkosi.local*
+mkosi.output/
+mkosi.pkgcache/
+
 # Temporarily excluded
 tests/

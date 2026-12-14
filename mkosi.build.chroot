@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+mkdir -p /opt/runduct
+python3 -m venv --without-pip /opt/runduct/.venv
+python3 -m pip install \
+    --python /opt/runduct/.venv/bin/python3 \
+    --no-cache-dir \
+    "$SRCDIR/src" \
+    "$SRCDIR/src/web"
+
+mkdir -p \
+    "$DESTDIR/opt/runduct" \
+    "$DESTDIR/pipelines" \
+    "$DESTDIR/var/lib/runduct"
+mv /opt/runduct/.venv "$DESTDIR/opt/runduct/.venv"
