@@ -26,7 +26,7 @@ Directory name `<type>@<name>` selects the execution model:
 └── _shared/             # Leading '.' or '_' ignored
 ```
 
-Optional `pipeline.yaml`:
+Optional `pipeline.yaml` (or `pipeline.yml`):
 
 ```yaml
 description: Example pipeline
@@ -51,12 +51,50 @@ steps:
     inputs: { a: 02_left.res, b: 01_split.right }
 ```
 
-- `inputs` implicitly add `needs`. `simple` forbids `inputs`/`outputs`; `stream` forbids `needs`, `retries > 0`, unconsumed outputs, and fan-out on the same port.
-- Each step runs with an isolated writable `cwd` at `<run_dir>/work/<step>/` (recreated cleanly before every retry attempt) and a persistent per-step cache at `RUNDUCT_CACHE_DIR` (`<cache_root>/<type>@<name>/<step>/`, preserved across retries and runs).
-- Steps inherit a minimal host baseline (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `TZ`, `TERM`, `XDG_*`, and systemd `*_DIRECTORY`), then `env` lists, `--env` overrides (only keys logged), and `RUNDUCT_*`:
-  - Common: `RUNDUCT_PIPELINE`, `RUNDUCT_RUN_ID`, `RUNDUCT_STEP`, `RUNDUCT_RUN_DIR`, `RUNDUCT_STEP_DIR` (read-only step dir), `RUNDUCT_WORK_DIR` (step `cwd`), `RUNDUCT_CACHE_DIR` (persistent per-step cache)
-  - `artifact`: `RUNDUCT_OUT_<PORT>` / `RUNDUCT_IN_<PORT>` (plus `RUNDUCT_OUT` / `RUNDUCT_IN` for `default`)
-  - `stream`: `default -> default` wires `stdout -> stdin`; named FIFOs expose `RUNDUCT_PIPE_OUT_<PORT>` / `RUNDUCT_PIPE_IN_<PORT>` (plus `RUNDUCT_PIPE_{OUT,IN}`)
+Topology rules:
+- When `pipeline.yaml` (or `steps`) is omitted, subdirectories run in lexicographical order (`simple`: sequential `needs`; `artifact`: chained `default` artifacts; `stream`: chained `stdout -> stdin` pipes).
+- Declaring `inputs` implicitly adds the upstream step to `needs`.
+- `simple` forbids `inputs`/`outputs`; `stream` forbids explicit `needs`, `retries > 0`, unconsumed outputs, and fan-out from the same output port.
+
+## Environment Variables
+
+### Step Environment (Injected into Each Step)
+
+Steps do **not** inherit the full host environment. Variables are assembled in increasing precedence:
+
+1. **Minimal host baseline**: `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `TZ`, `TERM`, `XDG_*`, and systemd `*_DIRECTORY`.
+2. **`pipeline.yaml` `env`**: pipeline-level `env`, then step-level `env` (bare string forwards the host variable if set—its value is never written to `spec.json`; mapping sets a literal value).
+3. **Runtime overrides**: `RUNDUCT_OVERRIDE_ENV` (JSON object), then CLI `--env KEY=VALUE` (only keys—never values—are recorded in `events.jsonl`).
+4. **Built-in `RUNDUCT_*` variables** (always authoritative):
+
+| Variable | Scope | Meaning & Lifecycle |
+| :--- | :--- | :--- |
+| `RUNDUCT_PIPELINE` | All | Pipeline ID in `<type>@<name>` form. |
+| `RUNDUCT_RUN_ID` | All | Unique run identifier (`YYYYMMDDTHHMMSSZ-<hex>`). |
+| `RUNDUCT_STEP` | All | Current step directory name. |
+| `RUNDUCT_RUN_DIR` | All | Root directory of the current run (`<state_root>/runs/<id>/<run_id>`). |
+| `RUNDUCT_STEP_DIR` | All | Path to the step's definition directory (`<pipeline>/<step>`). Treat as **read-only**. |
+| `RUNDUCT_WORK_DIR` | All | Writable scratch directory and initial `cwd` (`<run_dir>/work/<step>`). **Recreated empty before every attempt**; deleted on exit for `simple`, and pruned on the next run for `artifact`/`stream`. |
+| `RUNDUCT_CACHE_DIR` | All | Persistent per-step cache (`<cache_root>/<id>/<step>`). **Survives retries and runs** and is never cleaned by `runduct` (use for downloaded models, build caches, etc.). |
+| `RUNDUCT_OUT_<PORT>` / `RUNDUCT_OUT` | `artifact` | Isolated output directory (`<run_dir>/artifacts/<step>/<port>`). Reset before each retry, then **persisted permanently under `<run_dir>/artifacts/`** (including the final step—it is separate from `work/` and reused via zero-copy symlinks on `--resume`). |
+| `RUNDUCT_IN_<PORT>` / `RUNDUCT_IN` | `artifact` | Upstream artifact directory bound to input `<port>`. Treat as **read-only**. |
+| `RUNDUCT_PIPE_OUT_<PORT>` / `RUNDUCT_PIPE_OUT` | `stream` | Named FIFO path (`<run_dir>/pipes/<step>.<port>`) for non-anonymous output channels. |
+| `RUNDUCT_PIPE_IN_<PORT>` / `RUNDUCT_PIPE_IN` | `stream` | Named FIFO path bound to input `<port>`. |
+
+Port naming notes:
+- `<PORT>` normalizes `-` to `_` and uppercases the port name (e.g. `val-set` -> `RUNDUCT_IN_VAL_SET`).
+- The `default` port also sets the unsuffixed alias (`RUNDUCT_OUT`/`RUNDUCT_IN`, or `RUNDUCT_PIPE_OUT`/`RUNDUCT_PIPE_IN` when wired through a FIFO).
+- In `stream` pipelines, a `default -> default` edge connects upstream `stdout` directly to downstream `stdin` via `os.pipe()` (no `RUNDUCT_PIPE_*` variable is set); any edge involving a named port uses `os.mkfifo()`.
+
+### Runner Environment (Read by `runduct` CLI)
+
+| Variable | Purpose |
+| :--- | :--- |
+| `RUNDUCT_STATE` | Override state root (highest precedence; holds `runs/`). |
+| `RUNDUCT_CACHE` | Override cache root (highest precedence; holds per-step `RUNDUCT_CACHE_DIR`). |
+| `RUNDUCT_OVERRIDE_RESUME` | Default for `runduct run --resume` (CLI flag wins if both are set). |
+| `RUNDUCT_OVERRIDE_STEP` | Default for `runduct run --step` (CLI flag wins if both are set). |
+| `RUNDUCT_OVERRIDE_ENV` | JSON object (`{"KEY": "VALUE"}`) merged before CLI `--env` overrides (used by systemd/WebUI one-shot runs). |
 
 ## CLI
 
@@ -68,7 +106,7 @@ runduct runs <pipeline_dir | type@name> [--json]
 ```
 
 - `--step STEP` (`simple`/`artifact`): run a single step; on `artifact`, steps with upstream `inputs` require `--resume`.
-- `--env KEY=VALUE` (repeatable): runtime env override without declaring in `pipeline.yaml`.
+- `--env KEY=VALUE` (repeatable): inject or override a runtime env var without declaring it in `pipeline.yaml`.
 
 ## State & Cache
 
@@ -80,12 +118,17 @@ Cache root precedence: `$RUNDUCT_CACHE` > `$CACHE_DIRECTORY` (systemd `CacheDire
 <state_root>/runs/<type>@<name>/<run_id>/
 ├── spec.json | events.jsonl
 ├── logs/<step>.{stdout,stderr}
-├── work/<step>/                  # Writable step cwd (cleaned unconditionally for simple; latest run only for artifact/stream)
-├── artifacts/<step>/<output>/    # artifact (symlinks on --resume)
+├── work/<step>/                  # Ephemeral cwd (deleted on exit for simple; kept only for latest run on artifact/stream)
+├── artifacts/<step>/<output>/    # Persisted artifact outputs (never auto-deleted; symlinked on --resume)
 └── pipes/<step>.<output>         # stream FIFOs
 
-<cache_root>/<type>@<name>/<step>/  # Persistent per-step cache (RUNDUCT_CACHE_DIR, never cleaned by runduct)
+<cache_root>/<type>@<name>/<step>/  # Persistent per-step cache (RUNDUCT_CACHE_DIR; never auto-deleted)
 ```
+
+Directory retention summary:
+- **`work/` (`RUNDUCT_WORK_DIR`)**: scratch space only—do not store outputs you need later.
+- **`artifacts/` (`RUNDUCT_OUT*`)**: archived per run under `<run_dir>/artifacts/` and kept until you prune old runs; `runduct` does not copy final outputs to an external fixed path, so export them explicitly in your final step if an external consumer expects a fixed location.
+- **`cache/` (`RUNDUCT_CACHE_DIR`)**: shared across runs of the same step for reusable data (never auto-cleaned).
 
 ## Isolation (systemd)
 
