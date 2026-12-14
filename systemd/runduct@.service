@@ -30,6 +30,8 @@ ReadWritePaths=-/run/runduct/envs
 DynamicUser=yes
 StateDirectory=runduct/%i
 StateDirectoryMode=0700
+# Clear NOEXEC that systemd forces on ID-mapped DynamicUser StateDirectory mounts
+ExecPaths=-/var/lib/private/runduct/%i
 UMask=0077
 
 # Graceful stop to main process first, then SIGKILL entire cgroup (no orphan leaks)

@@ -27,6 +27,8 @@ RestartSec=5s
 DynamicUser=yes
 StateDirectory=runduct/%i
 StateDirectoryMode=0700
+# Clear NOEXEC that systemd forces on ID-mapped DynamicUser StateDirectory mounts
+ExecPaths=-/var/lib/private/runduct/%i
 UMask=0077
 
 # Send SIGTERM to runduct first so steps drain pipes cleanly; SIGKILL whole cgroup on timeout
