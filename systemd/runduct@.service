@@ -35,7 +35,6 @@ StateDirectory=runduct/%i
 StateDirectoryMode=0700
 CacheDirectory=runduct/%i
 CacheDirectoryMode=0700
-UMask=0077
 
 # Graceful stop to main process first, then SIGKILL entire cgroup (no orphan leaks)
 KillMode=mixed

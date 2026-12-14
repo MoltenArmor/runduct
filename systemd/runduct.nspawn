@@ -9,15 +9,20 @@
 [Exec]
 Boot=yes
 NotifyReady=yes
-# Direct ID-map for 0:0 DDI under MountImage
-# (systemd v261: add PrivateUsersOwnership=auto under [Files]; v260: drop-in override -U)
-PrivateUsers=managed
-# Ephemeral writable memory overlay on top of the read-only EROFS root image
-Volatile=overlay
+# System-level random 64K UID shift (matches -U); runs outer mounts in host userns so :idmap works
+PrivateUsers=pick
 
 [Files]
-Bind=/var/lib/runduct:/var/lib/runduct
-Bind=/var/cache/runduct:/var/cache/runduct
+# Keep EROFS root read-only (idmapped cleanly before mounting writable tmpfs on /var).
+# Note: Volatile= belongs under [Files], not [Exec]. Avoid pairing PrivateUsers=pick with
+# Volatile=overlay on a 0:0 EROFS image (nspawn overlays rootfs before remount_idmap, and
+# the kernel rejects MOUNT_ATTR_IDMAP on overlayfs). If writable /etc & /usr is needed,
+# use PrivateUsers=no + Volatile=overlay (without :idmap).
+# Use :idmap (full 64K range) rather than :rootidmap (UID 0 only) so User=runduct can own
+# StateDirectory=/var/lib/runduct/%i and CacheDirectory=/var/cache/runduct/%i.
+Volatile=state
+Bind=/var/lib/runduct:/var/lib/runduct:idmap
+Bind=/var/cache/runduct:/var/cache/runduct:idmap
 BindReadOnly=/<path-to>/pipelines:/pipelines
 
 [Network]
