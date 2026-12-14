@@ -8,6 +8,7 @@ Type=exec
 User=runduct
 ExecStart=/opt/runduct/.venv/bin/runduct run /pipelines/%i
 Environment=RUNDUCT_STATE=%S/runduct/%i
+Environment=XDG_CACHE_HOME=%C/runduct/%i
 EnvironmentFile=-/run/runduct/envs/override-%i.env
 ExecStopPost=+-rm -f /run/runduct/envs/override-%i.env
 ReadWritePaths=-/run/runduct/envs
@@ -17,6 +18,8 @@ RestartSec=5s
 # Direct /var/lib/runduct/%i persistence (compatible with nspawn Bind=/var/lib/runduct)
 StateDirectory=runduct/%i
 StateDirectoryMode=0700
+CacheDirectory=runduct/%i
+CacheDirectoryMode=0700
 UMask=0077
 
 # Send SIGTERM to runduct first so steps drain pipes cleanly; SIGKILL whole cgroup on timeout

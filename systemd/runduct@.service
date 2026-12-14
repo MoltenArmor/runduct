@@ -22,16 +22,19 @@ ConditionPathIsDirectory=/path-to/pipelines/%i
 Type=oneshot
 ExecStart=/path-to/runduct run /path-to/pipelines/%i
 Environment=RUNDUCT_STATE=%S/runduct/%i
+Environment=XDG_CACHE_HOME=%C/runduct/%i
 EnvironmentFile=-/run/runduct/envs/override-%i.env
 ExecStopPost=+-rm -f /run/runduct/envs/override-%i.env
 ReadWritePaths=-/run/runduct/envs
 
-# Per-pipeline ephemeral identity & isolated persistent state (supports --resume)
+# Per-pipeline ephemeral identity & isolated persistent state/cache (supports --resume)
 DynamicUser=yes
 StateDirectory=runduct/%i
 StateDirectoryMode=0700
-# Clear NOEXEC that systemd forces on ID-mapped DynamicUser StateDirectory mounts
-ExecPaths=-/var/lib/private/runduct/%i
+CacheDirectory=runduct/%i
+CacheDirectoryMode=0700
+# Clear NOEXEC that systemd forces on ID-mapped DynamicUser State/CacheDirectory mounts
+ExecPaths=-/var/lib/private/runduct/%i -/var/cache/private/runduct/%i
 UMask=0077
 
 # Graceful stop to main process first, then SIGKILL entire cgroup (no orphan leaks)
