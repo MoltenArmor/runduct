@@ -49,10 +49,10 @@ ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
 CapabilityBoundingSet=
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Allow unprivileged sandboxes (mkosi, bwrap, rootless containers) while keeping 0 host caps
+RestrictNamespaces=user mnt ipc net pid uts
 RestrictRealtime=yes
 LockPersonality=yes
 SystemCallArchitectures=native
-SystemCallFilter=@system-service
-SystemCallFilter=~@privileged @resources
+SystemCallFilter=@system-service @mount @sandbox
