@@ -11,5 +11,6 @@ python3 -m pip --python /opt/runduct/.venv/bin/python3 install \
 mkdir -p \
     "$DESTDIR/opt/runduct" \
     "$DESTDIR/pipelines" \
-    "$DESTDIR/var/lib/runduct"
+    "$DESTDIR/var/lib/runduct" \
+    "$DESTDIR/var/cache/runduct"
 mv /opt/runduct/.venv "$DESTDIR/opt/runduct/.venv"
