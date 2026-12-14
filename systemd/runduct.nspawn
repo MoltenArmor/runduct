@@ -3,7 +3,7 @@
 # Usage:
 #   sudo importctl -m import-raw --read-only ./mkosi.output/runduct_0.1.0.raw runduct
 #   sudo cp systemd/runduct.nspawn /etc/systemd/nspawn/runduct.nspawn
-#   # Edit /path-to/pipelines below (ensure /var/lib/runduct exists on the host)
+#   # Edit /<path-to>/pipelines below (ensure /var/lib/runduct and /var/cache/runduct exist on the host)
 #   sudo machinectl enable --now runduct
 
 [Exec]
@@ -17,7 +17,8 @@ Volatile=overlay
 
 [Files]
 Bind=/var/lib/runduct:/var/lib/runduct
-BindReadOnly=/path-to/pipelines:/pipelines
+Bind=/var/cache/runduct:/var/cache/runduct
+BindReadOnly=/<path-to>/pipelines:/pipelines
 
 [Network]
 VirtualEthernet=yes

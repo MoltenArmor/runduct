@@ -89,11 +89,13 @@ Cache root precedence: `$RUNDUCT_CACHE` > `$CACHE_DIRECTORY` (systemd `CacheDire
 
 ## Isolation (systemd)
 
-Templates in `systemd/` (`runduct@.service` for `simple`/`artifact`, `runduct-stream@.service` for `stream`) delegate sandboxing to systemd (`DynamicUser=yes`, `StateDirectory=runduct/%i`, `ProtectHome=yes`, `ProtectSystem=strict`, `KillMode=mixed`):
+Templates in `systemd/` (`runduct@.service` for `simple`/`artifact`, `runduct-stream@.service` for `stream`) delegate sandboxing to systemd with a dedicated static system user (`User=runduct` via `systemd/userdb/`, `StateDirectory=runduct/%i`, `CacheDirectory=runduct/%i`, `ProtectHome=yes`, `ProtectSystem=strict`, `KillMode=mixed`):
 
 ```bash
+sudo cp -a systemd/userdb/. /etc/userdb/
+sudo systemctl enable --now systemd-userdbd.service
 sudo cp systemd/runduct@.service systemd/runduct-stream@.service /etc/systemd/system/
-# Edit /path-to/runduct and /path-to/pipelines in the templates
+# Edit /<path-to>/runduct and /<path-to>/pipelines in the templates
 sudo systemctl daemon-reload
 sudo systemctl start runduct@artifact@gpu-train.service
 ```
@@ -114,7 +116,7 @@ Standalone Ludic + HTMX WebUI in `src/web/` (`runduct-web`, requires Python `>= 
 ```bash
 pip install -e ./src/web
 sudo cp systemd/runduct-web.service /etc/systemd/system/
-# Edit /path-to/runduct-web, /path-to/runduct, /path-to/pipelines
+# Edit /<path-to>/runduct-web, /<path-to>/runduct, /<path-to>/pipelines
 sudo systemctl daemon-reload && sudo systemctl enable --now runduct-web.service
 ```
 
@@ -129,11 +131,11 @@ Build an immutable read-only EROFS DDI container (`runduct` + `runduct-web` + de
 mkosi build
 sudo importctl -m import-raw --read-only ./mkosi.output/runduct_0.1.0.raw runduct
 sudo cp systemd/runduct.nspawn /etc/systemd/nspawn/runduct.nspawn
-# Edit /path-to/pipelines in /etc/systemd/nspawn/runduct.nspawn
-sudo mkdir -p /var/lib/runduct
+# Edit /<path-to>/pipelines in /etc/systemd/nspawn/runduct.nspawn
+sudo mkdir -p /var/lib/runduct /var/cache/runduct
 sudo machinectl enable --now runduct
 ```
 
 - Requires a distribution providing Python `>= 3.14` (e.g. Fedora 43+, Debian testing, Arch); on Fedora, also add `systemd-networkd` to `Packages=` in `mkosi.conf`.
-- Runs with `PrivateUsers=managed` and `Volatile=overlay`; pipelines are mounted read-only at `/pipelines` and state persists via `Bind=/var/lib/runduct:/var/lib/runduct` (container units run under static user `runduct` via `sysusers.d` so state dirs live directly in `/var/lib/runduct/%i`).
+- Runs with `PrivateUsers=managed` and `Volatile=overlay`; pipelines are mounted read-only at `/pipelines`, and state/cache persist via `Bind=/var/lib/runduct:/var/lib/runduct` and `Bind=/var/cache/runduct:/var/cache/runduct` (container units run under static user `runduct` via `sysusers.d` so dirs live directly under `/var/{lib,cache}/runduct/%i`).
 - Inspect from host with `systemctl -M runduct status runduct-web.service` and `journalctl -M runduct`.

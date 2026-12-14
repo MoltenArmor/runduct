@@ -1,6 +1,8 @@
 # Long-running systemd template for unbounded stream@* runduct pipelines.
 #
 # Usage:
+#   cp -a systemd/userdb/. /etc/userdb/
+#   systemctl enable --now systemd-userdbd.service
 #   cp systemd/runduct-stream@.service /etc/systemd/system/
 #   systemctl daemon-reload
 #   systemctl enable --now runduct-stream@stream@heartbeat.service
@@ -11,11 +13,12 @@
 [Unit]
 Description=runduct stream pipeline (%i)
 After=network-online.target
-ConditionPathIsDirectory=/path-to/pipelines/%i
+ConditionPathIsDirectory=/<path-to>/pipelines/%i
 
 [Service]
 Type=exec
-ExecStart=/path-to/runduct run /path-to/pipelines/%i
+User=runduct
+ExecStart=/<path-to>/runduct run /<path-to>/pipelines/%i
 Environment=RUNDUCT_STATE=%S/runduct/%i
 Environment=XDG_CACHE_HOME=%C/runduct/%i
 EnvironmentFile=-/run/runduct/envs/override-%i.env
@@ -24,14 +27,11 @@ ReadWritePaths=-/run/runduct/envs
 Restart=on-failure
 RestartSec=5s
 
-# Per-pipeline ephemeral identity & isolated persistent state/cache
-DynamicUser=yes
+# Isolated per-pipeline persistent state/cache
 StateDirectory=runduct/%i
 StateDirectoryMode=0700
 CacheDirectory=runduct/%i
 CacheDirectoryMode=0700
-# Clear NOEXEC that systemd forces on ID-mapped DynamicUser State/CacheDirectory mounts
-ExecPaths=-/var/lib/private/runduct/%i -/var/cache/private/runduct/%i
 UMask=0077
 
 # Send SIGTERM to runduct first so steps drain pipes cleanly; SIGKILL whole cgroup on timeout
@@ -39,10 +39,13 @@ KillMode=mixed
 TimeoutStopSec=15s
 
 # Kernel-enforced filesystem, privilege, address-family & syscall boundaries
-# (DynamicUser=yes already implies ProtectSystem=strict, PrivateTmp=yes,
-#  NoNewPrivileges=yes, RestrictSUIDSGID=yes, RemoveIPC=yes, and PrivateMounts=yes)
+# (Omit RestrictSUIDSGID=yes so rootfs builders like mkosi can extract SUID/SGID files;
+#  NoNewPrivileges=yes + empty CapabilityBoundingSet prevent privilege escalation.)
+ProtectSystem=strict
 ProtectHome=yes
+PrivateTmp=yes
 PrivateDevices=yes
+PrivateMounts=yes
 ProtectProc=invisible
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
@@ -50,6 +53,8 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
+NoNewPrivileges=yes
+RemoveIPC=yes
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # Allow unprivileged sandboxes (mkosi, bwrap, rootless containers) while keeping 0 host caps

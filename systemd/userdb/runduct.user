@@ -1,0 +1,11 @@
+{
+    "userName": "runduct",
+    "uid": 850,
+    "gid": 850,
+    "realName": "runduct pipeline runner",
+    "homeDirectory": "/",
+    "shell": "/usr/sbin/nologin",
+    "disposition": "system",
+    "locked": true,
+    "storage": "classic"
+}
