@@ -151,6 +151,11 @@ sudo systemctl start runduct@artifact@gpu-train.service
   ExecStartPre=-|ls -1t "%S/runduct/%i/runs/%i" | grep -xvF "latest" | tail -n +4 | xargs -r -I {} rm -rf -- "%S/runduct/%i/runs/%i/{}"
   ```
   (On systemd `< 258`, replace leading `|` with `/bin/sh -c '...'`.)
+- Clear a pipeline's cache manually (refused while the unit is active):
+  ```bash
+  sudo systemctl clean --what=cache runduct@artifact@gpu-train.service
+  ```
+  For automatic age-based cache expiration (default `14d`), install `systemd/tmpfiles.d/runduct.conf` to `/etc/tmpfiles.d/`.
 
 ## WebUI (optional)
 
