@@ -13,15 +13,13 @@ Contract:
 """
 
 import os
-import signal
 import subprocess
-import threading
 import time
 from collections.abc import Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from pathlib import Path
-from typing import IO, Any
+from typing import IO
 
 from runduct.models import (
     Event,
@@ -42,10 +40,6 @@ from runduct.runtime import (
     wait_proc,
 )
 from runduct.state import RunLayout, reset_dir, setup_run
-
-
-class _StopStream(BaseException):
-    """Raised on main-thread SIGINT/SIGTERM to wake waiting and stop peers."""
 
 
 def _build_pipe_env(
@@ -170,44 +164,28 @@ def run_stream(
 
         step_to_result: dict[str, StepResult] = {}
         aborted = False
-        prev_handlers: dict[signal.Signals, Any] = {}
 
-        if threading.current_thread() is threading.main_thread():
-
-            def on_signal(_signum: int, _frame: object) -> None:
-                raise _StopStream
-
-            for sig in (signal.SIGINT, signal.SIGTERM):
-                prev_handlers[sig] = signal.signal(sig, on_signal)
-
-        try:
-            with ThreadPoolExecutor(max_workers=len(spec.steps)) as tpe:
-                future_to_step: dict[Future[StepResult], str] = {
-                    tpe.submit(wait_one, step, step_to_proc[step.name]): step.name
-                    for step in spec.steps
-                }
-                try:
-                    for fut in as_completed(future_to_step):
-                        name = future_to_step[fut]
-                        step_to_result[name] = result = fut.result()
-                        if (
-                            result.status is not StepStatus.SUCCEEDED
-                            and spec.fail_fast
-                            and not aborted
-                        ):
-                            aborted = True
-                            _kill_peers(step_to_proc, exclude=(name,))
-                except _StopStream:
-                    for sig, handler in prev_handlers.items():
-                        signal.signal(sig, handler)
-                    prev_handlers.clear()
-                    _kill_peers(step_to_proc)
-                    for fut, name in future_to_step.items():
-                        if name not in step_to_result:
-                            step_to_result[name] = fut.result()
-        finally:
-            for sig, handler in prev_handlers.items():
-                signal.signal(sig, handler)
+        with ThreadPoolExecutor(max_workers=len(spec.steps)) as tpe:
+            future_to_step: dict[Future[StepResult], str] = {
+                tpe.submit(wait_one, step, step_to_proc[step.name]): step.name
+                for step in spec.steps
+            }
+            try:
+                for fut in as_completed(future_to_step):
+                    name = future_to_step[fut]
+                    step_to_result[name] = result = fut.result()
+                    if (
+                        result.status is not StepStatus.SUCCEEDED
+                        and spec.fail_fast
+                        and not aborted
+                    ):
+                        aborted = True
+                        _kill_peers(step_to_proc, exclude=(name,))
+            except KeyboardInterrupt:
+                _kill_peers(step_to_proc)
+                for fut, name in future_to_step.items():
+                    if name not in step_to_result:
+                        step_to_result[name] = fut.result()
 
         return tuple(step_to_result[s.name] for s in spec.steps)
 

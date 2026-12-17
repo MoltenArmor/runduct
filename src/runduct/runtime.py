@@ -9,8 +9,9 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import IO, Self
 
@@ -157,8 +158,62 @@ def killpg_many(
             proc.wait()
 
 
-def killpg(proc: subprocess.Popen[bytes], *, grace: float = 3.0) -> None:
-    killpg_many((proc,), grace=grace)
+class _RunCtrl:
+    """Thread-safe coordinator for graceful stop and live step subprocesses."""
+
+    def __init__(self) -> None:
+        self._stopped = threading.Event()
+        self._lock = threading.Lock()
+        self._procs: set[subprocess.Popen[bytes]] = set()
+
+    @property
+    def is_stopped(self) -> bool:
+        return self._stopped.is_set()
+
+    def reset(self) -> None:
+        self._stopped.clear()
+
+    def mark_stopped(self) -> None:
+        self._stopped.set()
+
+    def stop(self) -> None:
+        self._stopped.set()
+        with self._lock:
+            procs = tuple(self._procs)
+        killpg_many(procs)
+
+    @contextmanager
+    def track(self, proc: subprocess.Popen[bytes]) -> Generator[None, None, None]:
+        with self._lock:
+            self._procs.add(proc)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._procs.discard(proc)
+
+
+_RUN_CTRL = _RunCtrl()
+
+
+@contextmanager
+def _trap_sigterm() -> Generator[None, None, None]:
+    """Translate SIGTERM into KeyboardInterrupt on the main thread (one-shot)."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+    else:
+        prev = signal.getsignal(signal.SIGTERM)
+
+        def on_sigterm(_signum: int, _frame: object) -> None:
+            _RUN_CTRL.mark_stopped()
+            signal.signal(signal.SIGTERM, prev)
+            raise KeyboardInterrupt
+
+        signal.signal(signal.SIGTERM, on_sigterm)
+        try:
+            yield
+        finally:
+            signal.signal(signal.SIGTERM, prev)
 
 
 def build_step_env(
@@ -199,7 +254,7 @@ def wait_proc(
     try:
         rc = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        killpg(proc)
+        killpg_many((proc,))
         return StepStatus.TIMED_OUT, None
     return (StepStatus.SUCCEEDED if rc == 0 else StepStatus.FAILED), rc
 
@@ -259,6 +314,8 @@ def run_step(
     attempts = 0
 
     for attempt in range(1, step.retries + 2):
+        if _RUN_CTRL.is_stopped:
+            break
         attempts = attempt
         reset_dir(work_dir)
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -276,9 +333,16 @@ def run_step(
                 stderr=err_fp,
                 start_new_session=True,
             )
-            status, rc = wait_proc(proc, step.timeout)
+            with _RUN_CTRL.track(proc):
+                try:
+                    if _RUN_CTRL.is_stopped:
+                        raise KeyboardInterrupt
+                    status, rc = wait_proc(proc, step.timeout)
+                except KeyboardInterrupt:
+                    _RUN_CTRL.stop()
+                    status, rc = StepStatus.FAILED, proc.returncode
 
-        if status is StepStatus.SUCCEEDED:
+        if status is StepStatus.SUCCEEDED or _RUN_CTRL.is_stopped:
             break
 
         if attempt <= step.retries:
@@ -359,10 +423,16 @@ def schedule(
                         has_failure = True
                     sorter.done(name)
 
+        except KeyboardInterrupt:
+            _RUN_CTRL.stop()
+            for f, name in future_to_step.items():
+                step_to_result[name] = f.result()
         finally:
             tpe.shutdown(wait=False, cancel_futures=True)
 
-    return tuple(step_to_result[s.name] for s in spec.steps)
+    return tuple(
+        step_to_result[s.name] for s in spec.steps if s.name in step_to_result
+    )
 
 
 def resolve_target_step(spec: PipelineSpec, step: str | None) -> StepSpec | None:
@@ -385,8 +455,9 @@ def execute_run(
 ) -> RunResult:
     """Shared run lifecycle: emit RUN_STARTED, invoke executor body, emit RUN_FINISHED."""
     t0 = time.monotonic()
+    _RUN_CTRL.reset()
 
-    with EventSink(layout, json_stream=json_stream) as sink:
+    with _trap_sigterm(), EventSink(layout, json_stream=json_stream) as sink:
         started_fields: dict[str, JSON] = {
             "pipeline_id": spec.id,
             "kind": str(spec.kind),
@@ -400,12 +471,17 @@ def execute_run(
             started_fields["env_keys"] = [*sorted(override_env)]
         sink.emit(Event.RUN_STARTED, **started_fields)
 
-        steps = body(sink)
+        try:
+            steps = body(sink)
+        except KeyboardInterrupt:
+            _RUN_CTRL.stop()
+            steps = ()
 
         duration = time.monotonic() - t0
         status = (
             RunStatus.SUCCEEDED
-            if all(r.status in OK_STATUSES for r in steps)
+            if not _RUN_CTRL.is_stopped
+            and all(r.status in OK_STATUSES for r in steps)
             else RunStatus.FAILED
         )
         sink.emit(

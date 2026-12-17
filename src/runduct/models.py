@@ -34,8 +34,6 @@ class PipelineKind(StrEnum):
 
 
 class StepStatus(StrEnum):
-    PENDING = "pending"
-    RUNNING = "running"
     SUCCEEDED = "succeeded"
     CACHED = "cached"
     FAILED = "failed"

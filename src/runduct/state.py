@@ -192,7 +192,9 @@ def resolve_run(
 ) -> Path:
     runs_dir = resolve_state_root(state_root) / "runs" / pipeline_id
     if (target := runs_dir / run_id).is_dir():
-        return target.resolve()
+        if (resolved := target.resolve()).parent == runs_dir.resolve():
+            return resolved
+        raise ValueError(f"Invalid run_id {run_id!r} for pipeline {pipeline_id!r}")
 
     if run_id == "latest":
         if runs_dir.is_dir() and (

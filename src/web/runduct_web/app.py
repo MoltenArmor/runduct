@@ -4,6 +4,7 @@
 import argparse
 import os
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -64,15 +65,33 @@ async def _read_env_json(request: Request) -> str | None:
     return vals[0] if (vals := form.get("env_json")) else None
 
 
-def _select_run(
-    runs: tuple[RunView, ...],
-    requested_id: str | None,
-) -> RunView | None:
-    if not runs:
-        return None
-    if requested_id is not None:
-        return next((r for r in runs if r.run_id == requested_id), None)
-    return runs[0]
+def _fetch_run_snapshot(
+    cfg: WebConfig,
+    pipeline: PipelineView,
+    *,
+    cur_run_id: str | None = None,
+    force_poll: bool = False,
+) -> tuple[UnitState, tuple[RunView, ...], RunView | None, Mapping[str, str]]:
+    state = fetch_unit_state(pipeline.unit)
+    latest_active = state.is_busy or state.active == "unknown" or force_poll
+    runs = tuple(
+        replace(r, status="failed")
+        if r.status == "running" and not (i == 0 and latest_active)
+        else r
+        for i, r in enumerate(fetch_runs(cfg, pipeline.id))
+    )
+    if cur_run_id is not None:
+        selected_run = next((r for r in runs if r.run_id == cur_run_id), None)
+    else:
+        selected_run = runs[0] if runs else None
+    step_to_status = load_step_statuses(selected_run.run_dir) if selected_run else {}
+    if step_to_status and not (
+        latest_active and selected_run is not None and selected_run == runs[0]
+    ):
+        step_to_status = {
+            k: ("failed" if v == "running" else v) for k, v in step_to_status.items()
+        }
+    return state, runs, selected_run, step_to_status
 
 
 def _fetch_pipeline(
@@ -115,16 +134,15 @@ def _build_status_update(
     wake_journal: bool = False,
     reset_step_logs: bool = False,
 ) -> StatusUpdate:
-    state = fetch_unit_state(pipeline.unit)
-    runs = fetch_runs(cfg, pipeline.id)
-    selected_run = _select_run(runs, cur_run_id)
-    step_to_status = load_step_statuses(selected_run.run_dir) if selected_run else {}
+    state, runs, selected_run, step_to_status = _fetch_run_snapshot(
+        cfg, pipeline, cur_run_id=cur_run_id, force_poll=force_poll
+    )
     unit_to_state = fetch_unit_states(tuple(p.unit for p in pipelines))
     return StatusUpdate(
         pipeline=pipeline,
         state=state,
         runs=runs,
-        selected_run=selected_run,
+        selected_run_id=selected_run.run_id if selected_run is not None else None,
         cur_run_id=cur_run_id,
         step_to_status=step_to_status,
         pipelines=pipelines,
@@ -149,9 +167,7 @@ def _dispatch_unit_action(
         try:
             wrote_override = override.write_to(cfg.env_dir, pipeline.id) is not None
         except OSError as exc:
-            return _build_status_update(
-                cfg, pipelines, pipeline, action_error=str(exc)
-            )
+            return _build_status_update(cfg, pipelines, pipeline, action_error=str(exc))
 
     error: str | None = None
     try:
@@ -177,13 +193,12 @@ def _build_pipeline_detail(
     cfg: WebConfig,
     pipeline: PipelineView,
     *,
-    run_id: str | None = None,
+    cur_run_id: str | None = None,
     step_name: str | None = None,
 ) -> PipelineDetail:
-    state = fetch_unit_state(pipeline.unit)
-    runs = fetch_runs(cfg, pipeline.id)
-    selected_run = _select_run(runs, run_id)
-    step_to_status = load_step_statuses(selected_run.run_dir) if selected_run else {}
+    state, runs, selected_run, step_to_status = _fetch_run_snapshot(
+        cfg, pipeline, cur_run_id=cur_run_id
+    )
 
     step_logs = None
     if (
@@ -201,15 +216,10 @@ def _build_pipeline_detail(
         pipeline=pipeline,
         state=state,
         runs=runs,
-        selected_run=selected_run,
-        cur_run_id=run_id,
+        selected_run_id=selected_run.run_id if selected_run is not None else None,
+        cur_run_id=cur_run_id,
         step_to_status=step_to_status,
         step_logs=step_logs,
-        step_logs_live=(
-            state.is_busy
-            and step_logs is not None
-            and step_logs.status == "running"
-        ),
         journal=fetch_journal(pipeline.unit),
     )
 
@@ -219,12 +229,12 @@ def _build_pipeline_page(
     pipelines: tuple[PipelineView, ...],
     pipeline: PipelineView,
     *,
-    run_id: str | None = None,
+    cur_run_id: str | None = None,
     step_name: str | None = None,
     unit_to_state: Mapping[str, UnitState] | None = None,
 ) -> Page:
     detail = _build_pipeline_detail(
-        cfg, pipeline, run_id=run_id, step_name=step_name
+        cfg, pipeline, cur_run_id=cur_run_id, step_name=step_name
     )
     states = (
         unit_to_state
@@ -289,14 +299,14 @@ def create_app(cfg: WebConfig) -> LudicApp:
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
 
-        run_id = _get_query_param(request, "run_id")
+        cur_run_id = _get_query_param(request, "run_id")
         step_name = _get_query_param(request, "step")
         if _is_fragment_request(request):
             return _build_pipeline_detail(
-                cfg, pipeline, run_id=run_id, step_name=step_name
+                cfg, pipeline, cur_run_id=cur_run_id, step_name=step_name
             )
         return _build_pipeline_page(
-            cfg, pipelines, pipeline, run_id=run_id, step_name=step_name
+            cfg, pipelines, pipeline, cur_run_id=cur_run_id, step_name=step_name
         )
 
     @app.get("/pipelines/{pipeline_id}/status")
@@ -337,9 +347,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         try:
             override = OverrideEnv.from_env_json(await _read_env_json(request))
         except (ValueError, TypeError) as exc:
-            return _build_status_update(
-                cfg, pipelines, pipeline, action_error=str(exc)
-            )
+            return _build_status_update(cfg, pipelines, pipeline, action_error=str(exc))
         if unit_action is UnitAction.START and fetch_unit_state(pipeline.unit).is_busy:
             return _build_status_update(
                 cfg,
@@ -385,7 +393,11 @@ def create_app(cfg: WebConfig) -> LudicApp:
             if pipeline.kind is PipelineKind.ARTIFACT
             else None
         )
-        if pipeline.kind is PipelineKind.ARTIFACT and step_view.inputs and resume is None:
+        if (
+            pipeline.kind is PipelineKind.ARTIFACT
+            and step_view.inputs
+            and resume is None
+        ):
             return _build_status_update(
                 cfg,
                 pipelines,
@@ -398,9 +410,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
                 await _read_env_json(request), step=step, resume=resume
             )
         except (ValueError, TypeError) as exc:
-            return _build_status_update(
-                cfg, pipelines, pipeline, action_error=str(exc)
-            )
+            return _build_status_update(cfg, pipelines, pipeline, action_error=str(exc))
 
         return _dispatch_unit_action(
             cfg, pipelines, pipeline, UnitAction.START, override=override
@@ -417,25 +427,20 @@ def create_app(cfg: WebConfig) -> LudicApp:
             return resolved
         _, pipeline, _ = resolved
 
-        runs = fetch_runs(cfg, pipeline.id)
-        requested_run = _get_query_param(request, "run_id")
-        selected_run = _select_run(runs, requested_run)
+        cur_run_id = _get_query_param(request, "run_id")
+        _, _, selected_run, step_to_status = _fetch_run_snapshot(
+            cfg, pipeline, cur_run_id=cur_run_id
+        )
         if selected_run is None:
             msg = (
-                f"Run {requested_run!r} not found for {pipeline.id}."
-                if requested_run is not None
+                f"Run {cur_run_id!r} not found for {pipeline.id}."
+                if cur_run_id is not None
                 else f"No recorded runs yet for {pipeline.id}."
             )
             return StepLogsPanel(pipeline_id=pipeline.id, message=msg)
 
-        state = fetch_unit_state(pipeline.unit)
-        step_to_status = load_step_statuses(selected_run.run_dir)
         logs = read_step_logs(selected_run.run_dir, step, step_to_status.get(step))
-        return StepLogsPanel(
-            pipeline_id=pipeline.id,
-            step_logs=logs,
-            is_live=(state.is_busy and logs.status == "running"),
-        )
+        return StepLogsPanel(pipeline_id=pipeline.id, step_logs=logs)
 
     @app.get("/pipelines/{pipeline_id}/steps/{step}/script")
     def step_script(

@@ -528,7 +528,7 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
 class TopologyPanelAttrs(Attrs):
     pipeline: PipelineView
     runs: tuple[RunView, ...]
-    selected_run: NotRequired[RunView | None]
+    selected_run_id: NotRequired[str | None]
     step_to_status: Mapping[str, str]
     oob: NotRequired[bool]
 
@@ -538,11 +538,10 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
     def render(self) -> Stack:
         pipeline = self.attrs["pipeline"]
         runs = self.attrs["runs"]
-        selected_run = self.attrs.get("selected_run")
+        selected_run_id = self.attrs.get("selected_run_id")
         step_to_status = self.attrs["step_to_status"]
 
         pid = _url_id(pipeline.id)
-        selected_run_id = selected_run.run_id if selected_run is not None else None
 
         children: list[AnyChildren] = [H3("Steps")]
         if runs:
@@ -613,7 +612,6 @@ class StepLogsPanelAttrs(Attrs):
     pipeline_id: str
     step_logs: NotRequired[StepLogs | None]
     message: NotRequired[str | None]
-    is_live: NotRequired[bool]
     oob: NotRequired[bool]
 
 
@@ -671,7 +669,7 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
             )
         )
         box = Box(Stack(*children, classes=["small"]), id="step-logs")
-        if self.attrs.get("is_live", False):
+        if step_logs.status == "running":
             box.attrs["hx_get"] = logs_url
             box.attrs["hx_trigger"] = "every 2s"
             box.attrs["hx_swap"] = "outerHTML"
@@ -780,7 +778,7 @@ class StatusUpdateAttrs(Attrs):
     pipeline: PipelineView
     state: UnitState
     runs: tuple[RunView, ...]
-    selected_run: NotRequired[RunView | None]
+    selected_run_id: NotRequired[str | None]
     cur_run_id: NotRequired[str | None]
     step_to_status: Mapping[str, str]
     pipelines: tuple[PipelineView, ...]
@@ -806,7 +804,7 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
             TopologyPanel(
                 pipeline=pipeline,
                 runs=self.attrs["runs"],
-                selected_run=self.attrs.get("selected_run"),
+                selected_run_id=self.attrs.get("selected_run_id"),
                 step_to_status=self.attrs["step_to_status"],
                 oob=True,
             ),
@@ -834,11 +832,10 @@ class PipelineDetailAttrs(Attrs):
     pipeline: PipelineView
     state: UnitState
     runs: tuple[RunView, ...]
-    selected_run: NotRequired[RunView | None]
+    selected_run_id: NotRequired[str | None]
     cur_run_id: NotRequired[str | None]
     step_to_status: Mapping[str, str]
     step_logs: NotRequired[StepLogs | None]
-    step_logs_live: NotRequired[bool]
     journal: JournalBatch
 
 
@@ -857,13 +854,12 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                 TopologyPanel(
                     pipeline=pipeline,
                     runs=self.attrs["runs"],
-                    selected_run=self.attrs.get("selected_run"),
+                    selected_run_id=self.attrs.get("selected_run_id"),
                     step_to_status=self.attrs["step_to_status"],
                 ),
                 StepLogsPanel(
                     pipeline_id=pipeline.id,
                     step_logs=self.attrs.get("step_logs"),
-                    is_live=self.attrs.get("step_logs_live", False),
                 ),
                 JournalPanel(
                     pipeline_id=pipeline.id,
