@@ -109,15 +109,15 @@ def _build_status_update(
     pipelines: tuple[PipelineView, ...],
     pipeline: PipelineView,
     *,
+    cur_run_id: str | None = None,
     action_error: str | None = None,
     force_poll: bool = False,
     wake_journal: bool = False,
     reset_step_logs: bool = False,
-    from_poll: bool = False,
 ) -> StatusUpdate:
     state = fetch_unit_state(pipeline.unit)
     runs = fetch_runs(cfg, pipeline.id)
-    selected_run = runs[0] if runs else None
+    selected_run = _select_run(runs, cur_run_id)
     step_to_status = load_step_statuses(selected_run.run_dir) if selected_run else {}
     unit_to_state = fetch_unit_states(tuple(p.unit for p in pipelines))
     return StatusUpdate(
@@ -125,13 +125,14 @@ def _build_status_update(
         state=state,
         runs=runs,
         selected_run=selected_run,
+        cur_run_id=cur_run_id,
         step_to_status=step_to_status,
         pipelines=pipelines,
         unit_to_state=unit_to_state,
         action_error=action_error,
         force_poll=force_poll,
         wake_journal=wake_journal,
-        reset_step_logs=(reset_step_logs or (from_poll and not state.is_busy)),
+        reset_step_logs=reset_step_logs,
     )
 
 
@@ -201,6 +202,7 @@ def _build_pipeline_detail(
         state=state,
         runs=runs,
         selected_run=selected_run,
+        cur_run_id=run_id,
         step_to_status=step_to_status,
         step_logs=step_logs,
         step_logs_live=(
@@ -309,7 +311,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
             cfg,
             pipelines,
             pipeline,
-            from_poll=(_get_query_param(request, "polling") == "1"),
+            cur_run_id=_get_query_param(request, "run_id"),
         )
 
     @app.post("/pipelines/{pipeline_id}/{action}")

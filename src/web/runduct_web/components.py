@@ -60,7 +60,7 @@ def _format_timeout(timeout: float) -> str:
     return f"{int(timeout)}s" if timeout.is_integer() else f"{timeout}s"
 
 
-def _step_button_cls(status: str | None) -> type[Button]:
+def _status_button_cls(status: str | None) -> type[Button]:
     match status:
         case "succeeded":
             return ButtonSuccess
@@ -146,6 +146,7 @@ class UnitList(Component[NoChildren, UnitListAttrs]):
 class StatusPanelAttrs(Attrs):
     pipeline: PipelineView
     state: UnitState
+    cur_run_id: NotRequired[str | None]
     action_error: NotRequired[str | None]
     force_poll: NotRequired[bool]
 
@@ -155,8 +156,14 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
     def render(self) -> Stack:
         pipeline = self.attrs["pipeline"]
         state = self.attrs["state"]
+        cur_run_id = self.attrs.get("cur_run_id")
         action_error = self.attrs.get("action_error")
         pid = _url_id(pipeline.id)
+        status_url = (
+            f"/pipelines/{pid}/status?{urlencode({'run_id': cur_run_id})}"
+            if cur_run_id is not None
+            else f"/pipelines/{pid}/status"
+        )
 
         meta_items: list[tuple[str, str]] = [
             ("Kind", str(pipeline.kind)),
@@ -207,7 +214,7 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
             ),
             Button(
                 "Refresh",
-                hx_get=f"/pipelines/{pid}/status",
+                hx_get=status_url,
                 hx_target="#pipeline-status",
                 hx_swap="outerHTML",
             ),
@@ -240,7 +247,7 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
 
         panel = Stack(*children, id="pipeline-status", classes=["small"])
         if state.is_busy or self.attrs.get("force_poll", False):
-            panel.attrs["hx_get"] = f"/pipelines/{pid}/status?polling=1"
+            panel.attrs["hx_get"] = status_url
             panel.attrs["hx_trigger"] = "every 2s"
             panel.attrs["hx_swap"] = "outerHTML"
         return panel
@@ -446,7 +453,7 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
             else f"/pipelines/{pid}/steps/{sname}/logs"
         )
         label = f"{step.name} ({status})" if status is not None else step.name
-        btn_cls = _step_button_cls(status)
+        btn_cls = _status_button_cls(status)
 
         buttons: list[AnyChildren] = [
             btn_cls(
@@ -539,11 +546,20 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
 
         children: list[AnyChildren] = [H3("Steps")]
         if runs:
+            latest_run_id = runs[0].run_id
             run_buttons = tuple(
-                (ButtonPrimary if r.run_id == selected_run_id else Button)(
+                (
+                    ButtonPrimary
+                    if r.run_id == selected_run_id
+                    else _status_button_cls(r.status)
+                )(
                     f"{r.run_id} [{r.status}]",
                     classes=["small"],
-                    hx_get=f"/pipelines/{pid}?{urlencode({'run_id': r.run_id})}",
+                    hx_get=(
+                        f"/pipelines/{pid}"
+                        if r.run_id == latest_run_id
+                        else f"/pipelines/{pid}?{urlencode({'run_id': r.run_id})}"
+                    ),
                     hx_target="#main",
                     hx_swap="outerHTML",
                 )
@@ -765,6 +781,7 @@ class StatusUpdateAttrs(Attrs):
     state: UnitState
     runs: tuple[RunView, ...]
     selected_run: NotRequired[RunView | None]
+    cur_run_id: NotRequired[str | None]
     step_to_status: Mapping[str, str]
     pipelines: tuple[PipelineView, ...]
     unit_to_state: Mapping[str, UnitState]
@@ -782,6 +799,7 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
             StatusPanel(
                 pipeline=pipeline,
                 state=self.attrs["state"],
+                cur_run_id=self.attrs.get("cur_run_id"),
                 action_error=self.attrs.get("action_error"),
                 force_poll=self.attrs.get("force_poll", False),
             ),
@@ -817,6 +835,7 @@ class PipelineDetailAttrs(Attrs):
     state: UnitState
     runs: tuple[RunView, ...]
     selected_run: NotRequired[RunView | None]
+    cur_run_id: NotRequired[str | None]
     step_to_status: Mapping[str, str]
     step_logs: NotRequired[StepLogs | None]
     step_logs_live: NotRequired[bool]
@@ -830,7 +849,11 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
         state = self.attrs["state"]
         return main(
             Stack(
-                StatusPanel(pipeline=pipeline, state=state),
+                StatusPanel(
+                    pipeline=pipeline,
+                    state=state,
+                    cur_run_id=self.attrs.get("cur_run_id"),
+                ),
                 TopologyPanel(
                     pipeline=pipeline,
                     runs=self.attrs["runs"],
