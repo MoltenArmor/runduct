@@ -75,9 +75,9 @@ class RunLayout:
 
     def clean_prior_work(self) -> None:
         """Remove `work/` from older runs of the same pipeline, keeping only the current run."""
-        for sibling in _iter_run_dirs(self.run_dir.parent):
-            if sibling != self.run_dir:
-                remove_dir(sibling / "work")
+        for d in _iter_run_dirs(self.run_dir.parent):
+            if d != self.run_dir:
+                remove_dir(d / "work")
 
 
 def _iter_run_dirs(runs_dir: Path) -> Iterator[Path]:
@@ -159,7 +159,7 @@ def setup_run(
     run_dir = resolved_state / "runs" / spec.id / run_id
     (logs_dir := run_dir / "logs").mkdir(parents=True, exist_ok=False)
 
-    effective_cache = (
+    cache = (
         resolved_state / "cache"
         if cache_root is None
         and state_root is not None
@@ -173,13 +173,15 @@ def setup_run(
         spec_path=run_dir / "spec.json",
         events_path=run_dir / "events.jsonl",
         logs_dir=logs_dir,
-        cache_dir=effective_cache / spec.id,
+        cache_dir=cache / spec.id,
     )
     layout.spec_path.write_text(
         json.dumps(spec.to_json(), ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
+
     _update_latest(run_dir.parent, run_id)
+
     return layout
 
 
