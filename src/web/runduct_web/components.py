@@ -644,9 +644,9 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
             header(
                 H3(f"Step: {step_logs.step}", classes=["no-block-margin"]),
                 Button(
-                    "Refresh",
+                    "Close",
                     classes=["small"],
-                    hx_get=logs_url,
+                    hx_get=f"/pipelines/{pid}/steps/{sname}/logs?closed=1",
                     hx_target="#step-logs",
                     hx_swap="outerHTML",
                 ),
@@ -705,24 +705,40 @@ class JournalPoller(Component[NoChildren, JournalPollerAttrs]):
 
 class JournalPanelAttrs(Attrs):
     pipeline_id: str
-    batch: JournalBatch
-    is_busy: bool
+    batch: NotRequired[JournalBatch | None]
+    is_busy: NotRequired[bool]
 
 
 class JournalPanel(Component[NoChildren, JournalPanelAttrs]):
     @override
     def render(self) -> Stack:
         pipeline_id = self.attrs["pipeline_id"]
-        batch = self.attrs["batch"]
+        batch = self.attrs.get("batch")
         pid = _url_id(pipeline_id)
+        if batch is None:
+            return Stack(
+                header(
+                    H3("Systemd Journal", classes=["no-block-margin"]),
+                    Button(
+                        "Open",
+                        classes=["small"],
+                        hx_get=f"/pipelines/{pid}/logs",
+                        hx_target="#journal-panel",
+                        hx_swap="outerHTML",
+                    ),
+                    classes=["cluster", "justify-space-between", "align-center"],
+                ),
+                id="journal-panel",
+                classes=["small"],
+            )
 
         children: list[AnyChildren] = [
             header(
                 H3("Systemd Journal", classes=["no-block-margin"]),
                 Button(
-                    "Refresh",
+                    "Close",
                     classes=["small"],
-                    hx_get=f"/pipelines/{pid}/logs",
+                    hx_get=f"/pipelines/{pid}/logs?closed=1",
                     hx_target="#journal-panel",
                     hx_swap="outerHTML",
                 ),
@@ -739,7 +755,7 @@ class JournalPanel(Component[NoChildren, JournalPanelAttrs]):
             JournalPoller(
                 pipeline_id=pipeline_id,
                 cursor=batch.cursor,
-                is_busy=self.attrs["is_busy"],
+                is_busy=self.attrs.get("is_busy", False),
             )
         )
         return Stack(*children, id="journal-panel", classes=["small"])
@@ -836,7 +852,6 @@ class PipelineDetailAttrs(Attrs):
     cur_run_id: NotRequired[str | None]
     step_to_status: Mapping[str, str]
     step_logs: NotRequired[StepLogs | None]
-    journal: JournalBatch
 
 
 class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
@@ -861,11 +876,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                     pipeline_id=pipeline.id,
                     step_logs=self.attrs.get("step_logs"),
                 ),
-                JournalPanel(
-                    pipeline_id=pipeline.id,
-                    batch=self.attrs["journal"],
-                    is_busy=state.is_busy,
-                ),
+                JournalPanel(pipeline_id=pipeline.id),
             ),
             EnvDialog(),
             StepScriptDialog(),

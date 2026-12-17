@@ -220,7 +220,6 @@ def _build_pipeline_detail(
         cur_run_id=cur_run_id,
         step_to_status=step_to_status,
         step_logs=step_logs,
-        journal=fetch_journal(pipeline.unit),
     )
 
 
@@ -422,6 +421,9 @@ def create_app(cfg: WebConfig) -> LudicApp:
         pipeline_id: str,
         step: str,
     ) -> StepLogsPanel | LudicResponse:
+        if _get_query_param(request, "closed") == "1":
+            return StepLogsPanel(pipeline_id=pipeline_id)
+
         resolved = _resolve_step(cfg, pipeline_id, step)
         if isinstance(resolved, LudicResponse):
             return resolved
@@ -470,6 +472,9 @@ def create_app(cfg: WebConfig) -> LudicApp:
         request: Request,
         pipeline_id: str,
     ) -> JournalPanel | JournalPollResult | LudicResponse:
+        if _get_query_param(request, "closed") == "1":
+            return JournalPanel(pipeline_id=pipeline_id)
+
         _, pipeline = _fetch_pipeline(cfg, pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
