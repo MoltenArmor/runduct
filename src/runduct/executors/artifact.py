@@ -11,7 +11,6 @@ Contract:
 """
 
 import graphlib
-import os
 from collections import defaultdict
 from collections.abc import Mapping
 from pathlib import Path
@@ -110,7 +109,10 @@ def _link_cached_step(
         if src.is_dir():
             dst = layout.artifact_dir(step.name, out)
             dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.symlink_to(os.path.relpath(src, dst.parent), target_is_directory=True)
+            dst.symlink_to(
+                src.relative_to(dst.parent.resolve(), walk_up=True),
+                target_is_directory=True,
+            )
     sink.emit(Event.STEP_CACHED, step=step.name, from_run=prev_run_dir.name)
     return StepResult(
         name=step.name,
