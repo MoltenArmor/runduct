@@ -17,7 +17,7 @@ import json
 import os
 import secrets
 import shutil
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -75,9 +75,23 @@ class RunLayout:
 
     def clean_prior_work(self) -> None:
         """Remove `work/` from older runs of the same pipeline, keeping only the current run."""
-        for sibling in self.run_dir.parent.iterdir():
-            if sibling != self.run_dir and sibling.is_dir():
+        for sibling in _iter_run_dirs(self.run_dir.parent):
+            if sibling != self.run_dir:
                 remove_dir(sibling / "work")
+
+
+def _iter_run_dirs(runs_dir: Path) -> Iterator[Path]:
+    return (p for p in runs_dir.iterdir() if not p.is_symlink() and p.is_dir())
+
+
+def _update_latest(runs_dir: Path, run_id: str) -> None:
+    tmp = runs_dir / f".latest.{secrets.token_hex(4)}.tmp"
+    try:
+        tmp.symlink_to(run_id, target_is_directory=True)
+        tmp.replace(runs_dir / "latest")
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def remove_dir(path: Path) -> None:
@@ -165,6 +179,7 @@ def setup_run(
         json.dumps(spec.to_json(), ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
+    _update_latest(run_dir.parent, run_id)
     return layout
 
 
@@ -174,19 +189,17 @@ def resolve_run(
     state_root: Path | None = None,
 ) -> Path:
     runs_dir = resolve_state_root(state_root) / "runs" / pipeline_id
-    if run_id == "latest":
-        candidates = (
-            sorted((p for p in runs_dir.iterdir() if p.is_dir()), key=lambda p: p.name)
-            if runs_dir.is_dir()
-            else []
-        )
-        if not candidates:
-            raise FileNotFoundError(f"No previous runs found to resume for {pipeline_id}")
-        return candidates[-1]
+    if (target := runs_dir / run_id).is_dir():
+        return target.resolve()
 
-    if not (target := runs_dir / run_id).is_dir():
-        raise FileNotFoundError(f"Previous run directory not found: {target}")
-    return target
+    if run_id == "latest":
+        if runs_dir.is_dir() and (
+            latest := max(_iter_run_dirs(runs_dir), key=lambda p: p.name, default=None)
+        ):
+            return latest
+        raise FileNotFoundError(f"No previous runs found to resume for {pipeline_id}")
+
+    raise FileNotFoundError(f"Previous run directory not found: {target}")
 
 
 def load_step_statuses(run_dir: Path) -> Mapping[str, StepStatus]:
@@ -252,7 +265,7 @@ def load_runs(
     return tuple(
         _load_summary(pipeline_id, d)
         for d in sorted(
-            (p for p in runs_dir.iterdir() if p.is_dir()),
+            _iter_run_dirs(runs_dir),
             key=lambda p: p.name,
             reverse=True,
         )

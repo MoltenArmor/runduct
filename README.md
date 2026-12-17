@@ -148,7 +148,7 @@ sudo systemctl start runduct@artifact@gpu-train.service
 - Auto-prune old runs (example keeping 3 previous runs) via drop-in:
   ```ini
   [Service]
-  ExecStartPre=-|ls -1t "%S/runduct/%i/runs/%i" | tail -n +4 | xargs -r -I {} rm -rf -- "%S/runduct/%i/runs/%i/{}"
+  ExecStartPre=-|ls -1t "%S/runduct/%i/runs/%i" | grep -xvF "latest" | tail -n +4 | xargs -r -I {} rm -rf -- "%S/runduct/%i/runs/%i/{}"
   ```
   (On systemd `< 258`, replace leading `|` with `/bin/sh -c '...'`.)
 
