@@ -221,7 +221,9 @@ def main() -> None:
 
         case "runs":
             kind, name = parse_pipeline(
-                p.name if (p := Path(args.pipeline_dir)).is_dir() else args.pipeline_dir
+                p.resolve().name
+                if (p := Path(args.pipeline_dir).expanduser()).is_dir()
+                else args.pipeline_dir
             )
             summaries = load_runs(pipeline_id := f"{kind}@{name}")
             if args.json:
