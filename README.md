@@ -77,7 +77,7 @@ Steps do **not** inherit the full host environment. Variables are assembled in i
 | `RUNDUCT_WORK_DIR` | All | Writable scratch directory and initial `cwd` (`<run_dir>/work/<step>`). **Recreated empty before every attempt**; deleted on exit for `simple`, and pruned on the next run for `artifact`/`stream`. |
 | `RUNDUCT_CACHE_DIR` | All | Persistent per-step cache (`<cache_root>/<id>/<step>`). **Survives retries and runs** and is never cleaned by `runduct` (use for downloaded models, build caches, etc.). |
 | `RUNDUCT_OUT_<PORT>` / `RUNDUCT_OUT` | `artifact` | Isolated output directory (`<run_dir>/artifacts/<step>/<port>`). Reset before each retry, then **persisted permanently under `<run_dir>/artifacts/`** (including the final step—it is separate from `work/` and reused via zero-copy symlinks on `--resume`). |
-| `RUNDUCT_IN_<PORT>` / `RUNDUCT_IN` | `artifact` | Upstream artifact directory bound to input `<port>`. Treat as **read-only**. |
+| `RUNDUCT_IN_<PORT>` / `RUNDUCT_IN` | `artifact` | Upstream artifact directory bound to input `<port>`. Treat as **read-only** (`cp` rather than `mv` into `RUNDUCT_WORK_DIR` so `--resume` and `--step` can reuse upstream artifacts). |
 | `RUNDUCT_PIPE_OUT_<PORT>` / `RUNDUCT_PIPE_OUT` | `stream` | Named FIFO path (`<run_dir>/pipes/<step>.<port>`) for non-anonymous output channels. |
 | `RUNDUCT_PIPE_IN_<PORT>` / `RUNDUCT_PIPE_IN` | `stream` | Named FIFO path bound to input `<port>`. |
 
