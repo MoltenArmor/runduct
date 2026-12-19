@@ -1,5 +1,5 @@
 # pyright: standard
-"""Ludic catalog components for runduct-web (zero custom CSS, zero custom JS)."""
+"""Ludic catalog components for runduct-web (zero custom JS)."""
 
 from collections.abc import Mapping
 from typing import NotRequired, override
@@ -14,7 +14,6 @@ from ludic.catalog.buttons import (
     ButtonSuccess,
     ButtonWarning,
 )
-from ludic.catalog.forms import TextAreaField
 from ludic.catalog.headers import H1, H2, H3, H4
 from ludic.catalog.items import Key, Pairs, Value
 from ludic.catalog.layouts import Box, Cluster, Grid, Sidebar, Stack, WithSidebar
@@ -30,7 +29,19 @@ from ludic.catalog.navigation import Navigation, NavItem
 from ludic.catalog.pages import Body, Head, HtmlPage
 from ludic.catalog.typography import Code, CodeBlock, Paragraph
 from ludic.components import Blank, Component, ComponentStrict
-from ludic.html import dialog, div, header, main, pre
+from ludic.html import (
+    dialog,
+    div,
+    form,
+    header,
+    main,
+    pre,
+    style,
+    textarea,
+)
+from ludic.html import (
+    input as html_input,
+)
 from ludic.styles.types import CSSProperties
 from ludic.types import AnyChildren, NoChildren
 
@@ -95,10 +106,9 @@ class StatusBanner(Component[NoChildren, StatusBannerAttrs]):
         if not active_units:
             return Message(Title("idle"), body)
 
-        concurrency = self.attrs.get("concurrency")
         count = (
             f"{len(active_units)}/{concurrency}"
-            if concurrency is not None
+            if (concurrency := self.attrs.get("concurrency")) is not None
             else str(len(active_units))
         )
         summary = f"running ({count})"
@@ -129,9 +139,11 @@ def _format_unit_badge(pipeline: PipelineView, units: UnitSnapshot) -> str:
 class UnitList(Component[NoChildren, UnitListAttrs]):
     @override
     def render(self) -> Box:
-        pipelines = self.attrs["pipelines"]
-        units = self.attrs["units"]
-        active_id = self.attrs.get("active_id")
+        pipelines, units, active_id = (
+            self.attrs["pipelines"],
+            self.attrs["units"],
+            self.attrs.get("active_id"),
+        )
         units_url = (
             f"/partials/units?{urlencode({'active': active_id})}"
             if active_id is not None
@@ -155,7 +167,7 @@ class UnitList(Component[NoChildren, UnitListAttrs]):
             hx_trigger="every 5s",
             hx_swap="outerHTML",
         )
-        if self.attrs.get("oob", False):
+        if self.attrs.get("oob"):
             box.attrs["hx_swap_oob"] = "outerHTML"
         return box
 
@@ -172,10 +184,12 @@ class StatusPanelAttrs(Attrs):
 class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
     @override
     def render(self) -> Stack:
-        pipeline = self.attrs["pipeline"]
-        active_units = self.attrs["active_units"]
-        cur_run_id = self.attrs.get("cur_run_id")
-        action_error = self.attrs.get("action_error")
+        pipeline, active_units, cur_run_id, action_error = (
+            self.attrs["pipeline"],
+            self.attrs["active_units"],
+            self.attrs.get("cur_run_id"),
+            self.attrs.get("action_error"),
+        )
         pid = _url_id(pipeline.id)
 
         meta_items: list[tuple[str, str]] = [
@@ -256,26 +270,128 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
         return panel
 
 
+class EnvRowAttrs(Attrs):
+    key: NotRequired[str]
+    value: NotRequired[str | None]
+    readonly: NotRequired[bool]
+
+
+class EnvRow(Component[NoChildren, EnvRowAttrs]):
+    """Single key/value row with fixed-height multiline value textarea."""
+
+    @override
+    def render(self) -> div:
+        key, value, readonly = (
+            k if (k := self.attrs.get("key")) is not None else "",
+            self.attrs.get("value"),
+            bool(self.attrs.get("readonly")),
+        )
+        action: AnyChildren = (
+            div()
+            if readonly
+            else ButtonDanger(
+                "×",
+                type="button",
+                classes=["small"],
+                hx_delete="/partials/env-row",
+                hx_target="closest .env-row",
+                hx_swap="outerHTML",
+            )
+        )
+        return div(
+            html_input(
+                type="text",
+                name="env_key",
+                value=key,
+                placeholder="KEY",
+                readonly=readonly,
+            ),
+            textarea(
+                *((value,) if value else ()),
+                name="env_val",
+                rows=1,
+                placeholder="(unset)",
+            ),
+            action,
+            classes=["env-row"],
+        )
+
+
 class EnvPanelAttrs(Attrs):
-    env_yaml: NotRequired[str | None]
+    env_pairs: NotRequired[tuple[tuple[str, str | None], ...]]
 
 
 class EnvPanel(Component[NoChildren, EnvPanelAttrs]):
-    """Runtime env YAML editor, kept outside polled fragments."""
+    """Interactive runtime env key/value editor, kept outside polled fragments."""
+
+    styles = style.use(
+        lambda theme: {
+            ".env-panel": {
+                "min-inline-size": "min(100%, 38ch)",
+            },
+            ".env-row": {
+                "display": "grid",
+                "grid-template-columns": "minmax(0, 1fr) minmax(0, 1.3fr) 2rem",
+                "gap": theme.sizes.xxs,
+                "align-items": "center",
+            },
+            (".env-row input", ".env-row textarea"): {
+                "inline-size": "100%",
+                "height": theme.sizes.xxxxl,
+                "padding": f"{theme.sizes.xxxxs} {theme.sizes.xs}",
+                "border": (
+                    f"{theme.borders.thin} solid {theme.colors.light.darken(2)}"
+                ),
+                "border-radius": theme.rounding.normal,
+                "box-sizing": "border-box",
+                "font-family": "inherit",
+                "font-size": theme.fonts.size * 0.9,
+                "line-height": 1.4,
+                "background-color": theme.colors.white,
+            },
+            ".env-row textarea": {
+                "resize": "none",
+                "overflow-y": "auto",
+            },
+            ".env-row input[readonly]": {
+                "background-color": theme.colors.light,
+            },
+            (".env-row input:focus", ".env-row textarea:focus"): {
+                "outline": "none",
+                "border-color": theme.colors.light.darken(7),
+                "border-width": theme.borders.thin,
+            },
+        }
+    )
 
     @override
     def render(self) -> Box:
-        env_yaml = self.attrs.get("env_yaml")
+        rows = (
+            tuple(EnvRow(key=k, value=v, readonly=True) for k, v in pairs)
+            if (pairs := self.attrs.get("env_pairs"))
+            else (EnvRow(),)
+        )
         return Box(
-            TextAreaField(
-                *((env_yaml,) if env_yaml else ()),
-                label="Runtime Env",
-                name="env_yaml",
-                rows=20,
-                cols=36,
-                placeholder="KEY: VALUE",
+            form(
+                Stack(
+                    header(
+                        H4("Runtime Env", classes=["no-block-margin"]),
+                        Button(
+                            "+",
+                            type="button",
+                            classes=["small"],
+                            hx_get="/partials/env-row",
+                            hx_target="#env-rows",
+                            hx_swap="beforeend",
+                        ),
+                        classes=["cluster", "justify-space-between", "align-center"],
+                    ),
+                    Stack(*rows, id="env-rows", classes=["tiny"]),
+                    classes=["small"],
+                ),
+                id="env-form",
             ),
-            classes=["small"],
+            classes=["small", "env-panel"],
         )
 
 
@@ -375,8 +491,7 @@ class StepConfContentAttrs(Attrs):
 class StepConfContent(Component[NoChildren, StepConfContentAttrs]):
     @override
     def render(self) -> Stack:
-        pipeline_kind = self.attrs["pipeline_kind"]
-        step = self.attrs["step"]
+        pipeline_kind, step = self.attrs["pipeline_kind"], self.attrs["step"]
 
         items: list[tuple[str, str]] = []
         if pipeline_kind is not PipelineKind.STREAM:
@@ -446,13 +561,13 @@ class StepCardAttrs(Attrs):
 class StepCard(Component[NoChildren, StepCardAttrs]):
     @override
     def render(self) -> Box:
-        pid = _url_id(self.attrs["pipeline_id"])
-        pipeline_kind = self.attrs["pipeline_kind"]
-        step = self.attrs["step"]
-        status = self.attrs.get("status")
-        run_id = self.attrs.get("run_id")
-
-        sname = _url_id(step.name)
+        pipeline_kind, step, status, run_id = (
+            self.attrs["pipeline_kind"],
+            self.attrs["step"],
+            self.attrs.get("status"),
+            self.attrs.get("run_id"),
+        )
+        pid, sname = _url_id(self.attrs["pipeline_id"]), _url_id(step.name)
         logs_url = (
             f"/pipelines/{pid}/steps/{sname}/logs?{urlencode({'run_id': run_id})}"
             if run_id is not None
@@ -501,7 +616,7 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
                     "Run",
                     classes=["small"],
                     hx_post=run_url,
-                    hx_include="#env_yaml",
+                    hx_include="#env-form",
                     hx_target="#pipeline-status",
                     hx_swap="outerHTML",
                 )
@@ -542,11 +657,12 @@ class TopologyPanelAttrs(Attrs):
 class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
     @override
     def render(self) -> Stack:
-        pipeline = self.attrs["pipeline"]
-        runs = self.attrs["runs"]
-        selected_run_id = self.attrs.get("selected_run_id")
-        step_to_status = self.attrs["step_to_status"]
-
+        pipeline, runs, selected_run_id, step_to_status = (
+            self.attrs["pipeline"],
+            self.attrs["runs"],
+            self.attrs.get("selected_run_id"),
+            self.attrs["step_to_status"],
+        )
         pid = _url_id(pipeline.id)
 
         children: list[AnyChildren] = [H3("Steps")]
@@ -592,7 +708,7 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
             )
 
         panel = Stack(*children, id="topology-panel", classes=["small"])
-        if self.attrs.get("oob", False):
+        if self.attrs.get("oob"):
             panel.attrs["hx_swap_oob"] = "outerHTML"
         return panel
 
@@ -624,21 +740,18 @@ class StepLogsPanelAttrs(Attrs):
 class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
     @override
     def render(self) -> Box:
-        step_logs = self.attrs.get("step_logs")
-        if step_logs is None:
-            message = self.attrs.get("message")
+        if (step_logs := self.attrs.get("step_logs")) is None:
             content = MessageInfo(
-                message
-                if message is not None
+                msg
+                if (msg := self.attrs.get("message")) is not None
                 else "Click any step above to inspect its stdout and stderr."
             )
             box = Box(content, id="step-logs")
-            if self.attrs.get("oob", False):
+            if self.attrs.get("oob"):
                 box.attrs["hx_swap_oob"] = "outerHTML"
             return box
 
-        pid = _url_id(self.attrs["pipeline_id"])
-        sname = _url_id(step_logs.step)
+        pid, sname = _url_id(self.attrs["pipeline_id"]), _url_id(step_logs.step)
         logs_url = f"/pipelines/{pid}/steps/{sname}/logs?{urlencode({'run_id': step_logs.run_id})}"
         meta = (
             f"run={step_logs.run_id}  status={step_logs.status}"
@@ -697,14 +810,15 @@ class JournalPoller(Component[NoChildren, JournalPollerAttrs]):
         el = div(id="journal-poller")
         if self.attrs["is_busy"]:
             pid = _url_id(self.attrs["pipeline_id"])
-            cursor = self.attrs.get("cursor")
             params = (
-                {"poll": "1", "cursor": cursor} if cursor is not None else {"poll": "1"}
+                {"poll": "1", "cursor": cursor}
+                if (cursor := self.attrs.get("cursor")) is not None
+                else {"poll": "1"}
             )
             el.attrs["hx_get"] = f"/pipelines/{pid}/logs?{urlencode(params)}"
             el.attrs["hx_trigger"] = "every 2s"
             el.attrs["hx_swap"] = "outerHTML"
-        if self.attrs.get("oob", False):
+        if self.attrs.get("oob"):
             el.attrs["hx_swap_oob"] = "outerHTML"
         return el
 
@@ -718,8 +832,7 @@ class JournalPanelAttrs(Attrs):
 class JournalPanel(Component[NoChildren, JournalPanelAttrs]):
     @override
     def render(self) -> Stack:
-        pipeline_id = self.attrs["pipeline_id"]
-        batch = self.attrs.get("batch")
+        pipeline_id, batch = self.attrs["pipeline_id"], self.attrs.get("batch")
         pid = _url_id(pipeline_id)
         if batch is None:
             return Stack(
@@ -763,7 +876,7 @@ class JournalPanel(Component[NoChildren, JournalPanelAttrs]):
             JournalPoller(
                 pipeline_id=pipeline_id,
                 cursor=batch.cursor,
-                is_busy=self.attrs.get("is_busy", False),
+                is_busy=bool(self.attrs.get("is_busy")),
             )
         )
         return Stack(*children, id="journal-panel", classes=["small"])
@@ -842,9 +955,9 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
                 oob=True,
             ),
         ]
-        if self.attrs.get("reset_step_logs", False):
+        if self.attrs.get("reset_step_logs"):
             items.append(StepLogsPanel(pipeline_id=pipeline.id, oob=True))
-        if self.attrs.get("wake_journal", False):
+        if self.attrs.get("wake_journal"):
             items.append(
                 JournalPoller(
                     pipeline_id=pipeline.id,
@@ -863,24 +976,24 @@ class PipelineDetailAttrs(Attrs):
     cur_run_id: NotRequired[str | None]
     step_to_status: Mapping[str, str]
     step_logs: NotRequired[StepLogs | None]
-    env_yaml: NotRequired[str | None]
+    env_pairs: tuple[tuple[str, str | None], ...]
 
 
 class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
     @override
     def render(self) -> main:
-        pipeline, units, runs = (
+        pipeline, units, runs, cur_run_id = (
             self.attrs["pipeline"],
             self.attrs["units"],
             self.attrs["runs"],
+            self.attrs.get("cur_run_id"),
         )
-        cur_run_id = self.attrs.get("cur_run_id")
         pid = _url_id(pipeline.id)
         controls = Cluster(
             ButtonPrimary(
                 "Start",
                 hx_post=f"/pipelines/{pid}/start",
-                hx_include="#env_yaml",
+                hx_include="#env-form",
                 hx_target="#pipeline-status",
                 hx_swap="outerHTML",
             ),
@@ -914,9 +1027,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                         systemd_error=units.error,
                         cur_run_id=cur_run_id,
                     ),
-                    Sidebar(
-                        EnvPanel(env_yaml=self.attrs.get("env_yaml"))
-                    ),
+                    Sidebar(EnvPanel(env_pairs=self.attrs["env_pairs"])),
                 ),
                 TopologyPanel(
                     pipeline=pipeline,

@@ -5,11 +5,9 @@ import json
 import os
 import subprocess
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TypedDict, cast
-
-import yaml
 
 from runduct_web.models import (
     JournalBatch,
@@ -226,29 +224,29 @@ class Systemd:
         )
 
 
-def parse_env_yaml(raw: str | None) -> Mapping[str, str]:
-    """Parse optional YAML mapping `{KEY: VALUE | null}` from the WebUI Env textarea."""
-    if raw is None or not raw.strip():
-        return {}
-    try:
-        obj = cast(object, yaml.safe_load(raw))
-    except yaml.YAMLError as exc:
-        raise ValueError(f"Invalid Env YAML: {exc}") from exc
-    if obj is None:
-        return {}
-    if not isinstance(obj, dict):
-        raise TypeError("Env must be a YAML mapping, e.g. KEY: VALUE")
+def parse_env_pairs(
+    keys: Sequence[str],
+    vals: Sequence[str],
+) -> Mapping[str, str]:
+    """Parse parallel `(env_key, env_val)` form lists; blank values are omitted."""
+    if len(keys) != len(vals):
+        raise ValueError("Mismatched env keys and values")
     env: dict[str, str] = {}
-    for k, v in obj.items():
-        if not isinstance(k, str) or not k or "=" in k or "\0" in k:
-            raise ValueError(f"Invalid environment variable name: {k!r}")
-        if v is None:
+    seen: set[str] = set()
+    for raw_key, raw_val in zip(keys, vals, strict=True):
+        key, val = raw_key.strip(), raw_val.replace("\r\n", "\n")
+        if not key:
+            if val:
+                raise ValueError("Environment variable name cannot be empty")
             continue
-        if isinstance(v, (dict, list)):
-            raise TypeError(
-                f"Env value for {k!r} must be a scalar or null, got {type(v).__name__}"
-            )
-        env[k] = str(v)
+        if "=" in key or "\0" in key:
+            raise ValueError(f"Invalid environment variable name: {key!r}")
+        if key in seen:
+            raise ValueError(f"Duplicate environment variable name: {key!r}")
+        seen.add(key)
+        if not val:
+            continue
+        env[key] = val
     return env
 
 

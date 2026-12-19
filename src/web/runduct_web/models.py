@@ -9,8 +9,6 @@ from enum import StrEnum
 from pathlib import Path
 from typing import ClassVar, NotRequired, Self, TypedDict
 
-import yaml
-
 type EnvItem = str | tuple[str, str]
 
 
@@ -146,8 +144,7 @@ class PipelineView:
 
     @classmethod
     def from_json(cls, raw: PipelinePayload) -> Self:
-        timeout = raw["timeout"]
-        cfg_path = raw["config_path"]
+        timeout, cfg_path = raw["timeout"], raw["config_path"]
         return cls(
             id=raw["id"],
             kind=PipelineKind(raw["kind"]),
@@ -173,9 +170,7 @@ class PipelineView:
         )
 
     @property
-    def default_env_yaml(self) -> str | None:
-        if not self.env:
-            return None
+    def default_env_pairs(self) -> tuple[tuple[str, str | None], ...]:
         defaults: dict[str, str | None] = {}
         for item in self.env:
             match item:
@@ -183,7 +178,7 @@ class PipelineView:
                     defaults.setdefault(key, None)
                 case (key, val):
                     defaults[key] = val
-        return yaml.safe_dump(defaults, allow_unicode=True, sort_keys=False)
+        return tuple(defaults.items())
 
     _NONCE_BYTES: ClassVar[int] = 4
 

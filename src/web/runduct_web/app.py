@@ -10,9 +10,11 @@ from urllib.parse import parse_qs
 
 from ludic.catalog.messages import MessageDanger, Title
 from ludic.web import LudicApp, LudicResponse, Request
+from ludic.web.responses import Response
 
 from runduct_web.components import (
     EmptyMain,
+    EnvRow,
     JournalPanel,
     JournalPollResult,
     Page,
@@ -36,7 +38,7 @@ from runduct_web.sources import (
     fetch_pipelines,
     fetch_runs,
     load_step_statuses,
-    parse_env_yaml,
+    parse_env_pairs,
     read_step_logs,
     read_step_script,
 )
@@ -55,10 +57,15 @@ def _get_query_param(request: Request, name: str) -> str | None:
     return v if (v := raw.strip()) else None
 
 
-async def _read_env_yaml(request: Request) -> str | None:
+async def _read_env_pairs(
+    request: Request,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
     body = (await request.body()).decode("utf-8", errors="replace")
     form = parse_qs(body, keep_blank_values=True)
-    return vals[0] if (vals := form.get("env_yaml")) else None
+    return (
+        tuple(keys) if (keys := form.get("env_key")) is not None else (),
+        tuple(vals) if (vals := form.get("env_val")) is not None else (),
+    )
 
 
 def _not_found(detail: str) -> LudicResponse:
@@ -145,14 +152,14 @@ class _WebViews:
         self,
         pipelines: tuple[PipelineView, ...],
         pipeline: PipelineView,
-        raw_env: str | None,
+        raw_env: tuple[tuple[str, ...], tuple[str, ...]],
         *,
         step: str | None = None,
         resume: str | None = None,
     ) -> StatusUpdate:
         try:
-            override_env = parse_env_yaml(raw_env)
-        except (ValueError, TypeError) as exc:
+            override_env = parse_env_pairs(*raw_env)
+        except ValueError as exc:
             return self.build_status_update(pipelines, pipeline, action_error=str(exc))
 
         try:
@@ -207,7 +214,7 @@ class _WebViews:
             cur_run_id=cur_run_id,
             step_to_status=step_to_status,
             step_logs=step_logs,
-            env_yaml=pipeline.default_env_yaml,
+            env_pairs=pipeline.default_env_pairs,
         )
 
     def build_pipeline_page(
@@ -271,6 +278,14 @@ def create_app(cfg: WebConfig) -> LudicApp:
             active_id=active_id,
         )
 
+    @app.get("/partials/env-row")
+    def partial_env_row() -> EnvRow:
+        return EnvRow()
+
+    @app.delete("/partials/env-row")
+    def delete_env_row() -> Response:
+        return Response(status_code=200, content="")
+
     @app.get("/pipelines/{pipeline_id}")
     def pipeline_detail(
         request: Request,
@@ -317,7 +332,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         pipelines, pipeline = views.fetch_pipeline(pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
-        return views.dispatch_start(pipelines, pipeline, await _read_env_yaml(request))
+        return views.dispatch_start(pipelines, pipeline, await _read_env_pairs(request))
 
     @app.post("/pipelines/{pipeline_id}/stop")
     def pipeline_stop(
@@ -393,7 +408,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         return views.dispatch_start(
             pipelines,
             pipeline,
-            await _read_env_yaml(request),
+            await _read_env_pairs(request),
             step=step,
             resume=resume,
         )
