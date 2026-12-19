@@ -311,9 +311,14 @@ def scan_pipeline(root: Path) -> PipelineSpec:
         raise FileNotFoundError(f"Pipeline directory not found: {resolved}")
 
     kind, name = parse_pipeline(resolved.name)
-    match [
-        p for n in ("pipeline.yaml", "pipeline.yml") if (p := resolved / n).is_file()
-    ]:
+    match sorted(
+        (
+            p
+            for p in resolved.iterdir()
+            if p.name.lower() in ("pipeline.yaml", "pipeline.yml") and p.is_file()
+        ),
+        key=lambda p: p.name,
+    ):
         case []:
             config_path = None
         case [config_path]:

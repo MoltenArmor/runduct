@@ -163,13 +163,6 @@ class PipelineView:
         )
 
     @property
-    def formatted_env(self) -> tuple[str, ...]:
-        return tuple(
-            item if isinstance(item, str) else f"{item[0]}={item[1]}"
-            for item in self.env
-        )
-
-    @property
     def default_env_pairs(self) -> tuple[tuple[str, str | None], ...]:
         defaults: dict[str, str | None] = {}
         for item in self.env:

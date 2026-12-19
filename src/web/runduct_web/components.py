@@ -218,10 +218,6 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
             )
         if pipeline.retries:
             meta_items.append((_format_conf_key("retries"), str(pipeline.retries)))
-        if pipeline.formatted_env:
-            meta_items.append(
-                (_format_conf_key("env"), ", ".join(pipeline.formatted_env))
-            )
 
         children: list[AnyChildren] = [
             StatusBanner(
