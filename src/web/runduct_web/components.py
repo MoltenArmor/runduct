@@ -257,16 +257,14 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
 
 
 class EnvPanelAttrs(Attrs):
-    pipeline_id: str
     env_yaml: NotRequired[str | None]
 
 
 class EnvPanel(Component[NoChildren, EnvPanelAttrs]):
-    """Persistent runtime env YAML editor, kept outside polled fragments."""
+    """Runtime env YAML editor, kept outside polled fragments."""
 
     @override
     def render(self) -> Box:
-        pid = _url_id(self.attrs["pipeline_id"])
         env_yaml = self.attrs.get("env_yaml")
         return Box(
             TextAreaField(
@@ -276,9 +274,6 @@ class EnvPanel(Component[NoChildren, EnvPanelAttrs]):
                 rows=20,
                 cols=36,
                 placeholder="KEY: VALUE",
-                hx_post=f"/pipelines/{pid}/env",
-                hx_trigger="change",
-                hx_swap="none",
             ),
             classes=["small"],
         )
@@ -920,10 +915,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                         cur_run_id=cur_run_id,
                     ),
                     Sidebar(
-                        EnvPanel(
-                            pipeline_id=pipeline.id,
-                            env_yaml=self.attrs.get("env_yaml"),
-                        )
+                        EnvPanel(env_yaml=self.attrs.get("env_yaml"))
                     ),
                 ),
                 TopologyPanel(

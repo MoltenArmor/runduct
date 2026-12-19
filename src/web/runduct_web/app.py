@@ -10,7 +10,6 @@ from urllib.parse import parse_qs
 
 from ludic.catalog.messages import MessageDanger, Title
 from ludic.web import LudicApp, LudicResponse, Request
-from ludic.web.responses import Response
 
 from runduct_web.components import (
     EmptyMain,
@@ -33,7 +32,6 @@ from runduct_web.models import (
     WebConfig,
 )
 from runduct_web.sources import (
-    EnvDrafts,
     Systemd,
     fetch_pipelines,
     fetch_runs,
@@ -73,7 +71,6 @@ def _not_found(detail: str) -> LudicResponse:
 @dataclass(frozen=True, slots=True)
 class _WebViews:
     cfg: WebConfig
-    drafts: EnvDrafts
 
     def fetch_run_snapshot(
         self,
@@ -154,10 +151,8 @@ class _WebViews:
         resume: str | None = None,
     ) -> StatusUpdate:
         try:
-            if raw_env is not None:
-                self.drafts.write(pipeline.id, raw_env)
             override_env = parse_env_yaml(raw_env)
-        except (OSError, ValueError, TypeError) as exc:
+        except (ValueError, TypeError) as exc:
             return self.build_status_update(pipelines, pipeline, action_error=str(exc))
 
         try:
@@ -212,11 +207,7 @@ class _WebViews:
             cur_run_id=cur_run_id,
             step_to_status=step_to_status,
             step_logs=step_logs,
-            env_yaml=(
-                draft
-                if (draft := self.drafts.read(pipeline.id)) is not None
-                else pipeline.default_env_yaml
-            ),
+            env_yaml=pipeline.default_env_yaml,
         )
 
     def build_pipeline_page(
@@ -246,7 +237,7 @@ class _WebViews:
 def create_app(cfg: WebConfig) -> LudicApp:
     """Build a stateless LudicApp bound to a fixed pipelines directory."""
     app = LudicApp()
-    views = _WebViews(cfg, EnvDrafts(cfg.draft_dir))
+    views = _WebViews(cfg)
 
     @app.get("/")
     def index() -> Page:
@@ -317,18 +308,6 @@ def create_app(cfg: WebConfig) -> LudicApp:
             pipeline,
             cur_run_id=_get_query_param(request, "run_id"),
         )
-
-    @app.post("/pipelines/{pipeline_id}/env")
-    async def pipeline_env(
-        request: Request,
-        pipeline_id: str,
-    ) -> Response | LudicResponse:
-        _, pipeline = views.fetch_pipeline(pipeline_id)
-        if pipeline is None:
-            return _not_found(f"Unknown pipeline: {pipeline_id}")
-        if (raw_env := await _read_env_yaml(request)) is not None:
-            views.drafts.write(pipeline.id, raw_env)
-        return Response(status_code=204)
 
     @app.post("/pipelines/{pipeline_id}/start")
     async def pipeline_start(
@@ -528,11 +507,6 @@ def main() -> None:
         help="Base directory of per-pipeline state dirs (default: /var/lib/runduct)",
     )
     parser.add_argument(
-        "--draft-dir",
-        default=os.getenv("RUNDUCT_DRAFT_DIR") or "/run/runduct-web",
-        help="Directory for persisted runtime env drafts in tmpfs (default: /run/runduct-web)",
-    )
-    parser.add_argument(
         "--host",
         default=os.getenv("RUNDUCT_WEB_HOST") or "127.0.0.1",
         help="Bind host (default: 127.0.0.1)",
@@ -557,7 +531,6 @@ def main() -> None:
         pipelines_dir=pipelines_dir,
         runduct_bin=args.runduct_bin,
         state_base=Path(args.state_base).expanduser().resolve(),
-        draft_dir=Path(args.draft_dir).expanduser().resolve(),
     )
     uvicorn.run(create_app(cfg), host=args.host, port=args.port)
 

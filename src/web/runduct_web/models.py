@@ -101,7 +101,6 @@ class WebConfig:
     pipelines_dir: Path
     runduct_bin: str = "runduct"
     state_base: Path = Path("/var/lib/runduct")
-    draft_dir: Path = Path("/run/runduct-web")
 
 
 @dataclass(frozen=True, slots=True)

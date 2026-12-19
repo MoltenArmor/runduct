@@ -10,10 +10,6 @@ ExecStart=/opt/runduct/.venv/bin/runduct-web /pipelines --runduct-bin /opt/rundu
 Environment=PYTHONUNBUFFERED=1
 Restart=on-failure
 RestartSec=5s
-RuntimeDirectory=runduct-web
-RuntimeDirectoryMode=0700
-RuntimeDirectoryPreserve=yes
-UMask=0077
 
 # Outer nspawn isolates the host; keep minimal intra-container write & capability bounds
 ProtectSystem=strict

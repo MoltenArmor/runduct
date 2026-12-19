@@ -3,11 +3,9 @@
 
 import json
 import os
-import secrets
 import subprocess
 from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict, cast
 
@@ -226,42 +224,6 @@ class Systemd:
             entries=tuple(JournalEntry.from_record(r) for r in records),
             cursor=records[-1]["__CURSOR"] if records else cursor,
         )
-
-
-def _write_text_atomic(target: Path, text: str) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.parent / f".{target.name}.{secrets.token_hex(4)}.tmp"
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        tmp.replace(target)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
-@dataclass(frozen=True, slots=True)
-class EnvDrafts:
-    """Tmpfs-backed per-pipeline runtime env YAML drafts."""
-
-    root: Path
-
-    def path_for(self, pipeline_id: str) -> Path:
-        return self.root / f"{pipeline_id}.yaml"
-
-    def read(self, pipeline_id: str) -> str | None:
-        """Read a pipeline's saved runtime env YAML draft from tmpfs, if present."""
-        try:
-            return self.path_for(pipeline_id).read_text(encoding="utf-8")
-        except OSError:
-            return None
-
-    def write(self, pipeline_id: str, raw: str) -> None:
-        """Atomically save a pipeline's runtime env YAML draft, or remove it if blank."""
-        target = self.path_for(pipeline_id)
-        if not raw.strip():
-            target.unlink(missing_ok=True)
-            return
-        _write_text_atomic(target, raw)
 
 
 def parse_env_yaml(raw: str | None) -> Mapping[str, str]:
