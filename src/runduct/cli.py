@@ -5,7 +5,8 @@ Subcommands:
 - runduct list [root] [--json]
 - runduct inspect <pipeline_dir> [--json]
 - runduct run <pipeline_dir> [--json] [--resume <run_id|latest>] [--step STEP] [--env KEY=VALUE]
-- runduct runs <pipeline_dir> [--json]
+- runduct runs <pipeline_dir | type@name> [--json]
+- runduct prune <pipeline_dir | type@name> [--keep N] [--json]
 """
 
 import argparse
@@ -24,7 +25,7 @@ from runduct.scan import (
     scan_pipeline,
     scan_pipelines,
 )
-from runduct.state import load_runs, resolve_state_root
+from runduct.state import load_runs, prune_runs, resolve_state_root
 
 
 def _assert_env_key(key: str) -> str:
@@ -90,6 +91,7 @@ def _format_pipeline(spec: PipelineSpec) -> str:
             (
                 f"workers  : {spec.max_workers}  fail_fast={spec.fail_fast}"
                 f"{f'  concurrency={spec.concurrency}' if spec.concurrency is not None else ''}"
+                f"{f'  history={spec.history}' if spec.history is not None else ''}"
                 f"{f'  timeout={spec.timeout}s' if spec.timeout is not None else ''}"
                 f"{f'  retries={spec.retries}' if spec.retries else ''}"
             ),
@@ -161,6 +163,20 @@ def main() -> None:
     s = sub.add_parser("runs", help="List historical runs of a pipeline")
     s.add_argument("pipeline_dir", help="Pipeline directory path or <type>@<name> ID")
     s.add_argument("--json", action="store_true", help="Output JSON")
+
+    s = sub.add_parser(
+        "prune",
+        help="Remove old finished runs (skipping live runs and --resume targets)",
+    )
+    s.add_argument("pipeline_dir", help="Pipeline directory path or <type>@<name> ID")
+    s.add_argument(
+        "--keep",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Number of recent runs to keep (0 removes all finished runs; defaults to pipeline.yaml history)",
+    )
+    s.add_argument("--json", action="store_true", help="Output JSON")
     del s
 
     args = parser.parse_args()
@@ -231,6 +247,47 @@ def main() -> None:
                 _write_json([r.to_json() for r in summaries])
             else:
                 print(_format_runs(pipeline_id, summaries))
+
+        case "prune":
+            if (p := Path(args.pipeline_dir).expanduser()).is_dir():
+                if args.keep is None:
+                    spec = scan_pipeline(p)
+                    if spec.history is None:
+                        raise ValueError(
+                            f"Specify --keep N (or set 'history' in pipeline.yaml) for {spec.id}"
+                        )
+                    pipeline_id, keep = spec.id, spec.history
+                else:
+                    kind, name = parse_pipeline(p.resolve().name)
+                    pipeline_id, keep = f"{kind}@{name}", args.keep
+            else:
+                kind, name = parse_pipeline(args.pipeline_dir)
+                if args.keep is None:
+                    raise ValueError("--keep N is required when pruning by pipeline ID")
+                pipeline_id, keep = f"{kind}@{name}", args.keep
+
+            removed = prune_runs(pipeline_id, keep)
+            remaining = len(load_runs(pipeline_id))
+            if args.json:
+                _write_json(
+                    {
+                        "pipeline_id": pipeline_id,
+                        "keep": keep,
+                        "removed": [*removed],
+                        "remaining": remaining,
+                    }
+                )
+            elif removed:
+                print(
+                    "\n".join(
+                        (
+                            *removed,
+                            f"Pruned {len(removed)} run(s) for {pipeline_id} ({remaining} remaining)",
+                        )
+                    )
+                )
+            else:
+                print(f"Nothing to prune for {pipeline_id} ({remaining} remaining)")
 
 
 if __name__ == "__main__":

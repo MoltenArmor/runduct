@@ -187,6 +187,10 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
                 if pipeline.concurrency is not None
                 else "unlimited",
             ),
+            (
+                _format_conf_key("history"),
+                str(pipeline.history) if pipeline.history is not None else "unlimited",
+            ),
         ]
         if pipeline.kind is not PipelineKind.STREAM:
             meta_items.append(

@@ -130,6 +130,147 @@ def reset_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
+def _referenced_runs(run_dir: Path, runs_root: Path) -> set[str]:
+    """Find prior run IDs referenced by symlinked `artifacts/<step>/<port>` entries."""
+    artifacts_dir = run_dir / "artifacts"
+    if not artifacts_dir.is_dir():
+        return set()
+    refs: set[str] = set()
+    try:
+        step_dirs = [*artifacts_dir.iterdir()]
+    except OSError:
+        return refs
+    for step_dir in step_dirs:
+        if not step_dir.is_dir() or step_dir.is_symlink():
+            continue
+        try:
+            ports = [*step_dir.iterdir()]
+        except OSError:
+            continue
+        for port in ports:
+            if not port.is_symlink():
+                continue
+            try:
+                target = port.resolve()
+            except OSError:
+                continue
+            if target.is_relative_to(runs_root):
+                parts = target.relative_to(runs_root).parts
+                if parts and parts[0] != run_dir.name:
+                    refs.add(parts[0])
+    return refs
+
+
+def _try_remove_run(run_dir: Path) -> bool:
+    """Remove `run_dir` only after acquiring an exclusive non-blocking lock on `.lock`."""
+    try:
+        fd = os.open(run_dir / ".lock", os.O_RDONLY | os.O_CLOEXEC)
+    except FileNotFoundError:
+        if not run_dir.exists():
+            return False
+        remove_dir(run_dir)
+        return True
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return False
+    except BaseException:
+        os.close(fd)
+        raise
+
+    try:
+        remove_dir(run_dir)
+    finally:
+        os.close(fd)
+    return True
+
+
+def _has_active_slots(runs_dir: Path) -> bool:
+    slots_dir = runs_dir / ".slots"
+    if not slots_dir.is_dir():
+        return False
+    try:
+        lock_files = [p for p in slots_dir.iterdir() if p.is_file()]
+    except OSError:
+        return True
+    for lock_file in lock_files:
+        try:
+            fd = os.open(lock_file, os.O_RDONLY | os.O_CLOEXEC)
+        except FileNotFoundError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        finally:
+            os.close(fd)
+    return False
+
+
+def _prune_runs_dir(
+    runs_dir: Path,
+    keep: int,
+    *,
+    protect: frozenset[str] = frozenset(),
+) -> tuple[str, ...]:
+    """Delete oldest finished runs beyond `keep`, preserving live runs and `--resume` targets."""
+    if keep < 0:
+        raise ValueError(f"keep must be >= 0, got: {keep}")
+    if not runs_dir.is_dir():
+        return ()
+
+    runs_root = runs_dir.resolve()
+    all_runs = sorted(_iter_run_dirs(runs_dir), key=lambda p: p.name, reverse=True)
+
+    keep_names = {
+        *(d.name for d in all_runs[:keep]),
+        *protect,
+        *(d.name for d in all_runs if is_run_alive(d)),
+    }
+    if keep > 0 and (latest := runs_dir / "latest").is_symlink():
+        try:
+            target = latest.resolve()
+        except OSError:
+            target = None
+        if target is not None and target.parent == runs_root and target.is_dir():
+            keep_names.add(target.name)
+
+    # Transitively protect upstream runs referenced by kept runs' symlinked artifacts.
+    queue = [*keep_names]
+    while queue:
+        cur = queue.pop()
+        for ref in _referenced_runs(runs_dir / cur, runs_root):
+            if ref not in keep_names and (runs_dir / ref).is_dir():
+                keep_names.add(ref)
+                queue.append(ref)
+
+    removed = tuple(
+        sorted(
+            d.name for d in all_runs if d.name not in keep_names and _try_remove_run(d)
+        )
+    )
+
+    if keep == 0:
+        if (latest := runs_dir / "latest").is_symlink() and not latest.exists():
+            latest.unlink(missing_ok=True)
+        if not any(_iter_run_dirs(runs_dir)) and not _has_active_slots(runs_dir):
+            remove_dir(runs_dir)
+
+    return removed
+
+
+def prune_runs(
+    pipeline_id: str,
+    keep: int,
+    state_root: Path | None = None,
+) -> tuple[str, ...]:
+    """Prune old finished runs for a pipeline, returning removed run IDs."""
+    runs_dir = resolve_state_root(state_root) / "runs" / pipeline_id
+    return _prune_runs_dir(runs_dir, keep)
+
+
 def is_run_alive(run_dir: Path) -> bool:
     """Return True iff the run's exclusive liveness lock is currently held."""
     try:
@@ -286,14 +427,18 @@ def open_run(
         stack.callback(os.close, lock_fd)
         _update_latest(runs_dir, run_id)
 
-        yield RunLayout(
-            run_id=run_id,
-            run_dir=run_dir,
-            spec_path=run_dir / "spec.json",
-            events_path=run_dir / "events.jsonl",
-            logs_dir=run_dir / "logs",
-            cache_dir=cache / spec.id,
-        )
+        try:
+            yield RunLayout(
+                run_id=run_id,
+                run_dir=run_dir,
+                spec_path=run_dir / "spec.json",
+                events_path=run_dir / "events.jsonl",
+                logs_dir=run_dir / "logs",
+                cache_dir=cache / spec.id,
+            )
+        finally:
+            if spec.history is not None:
+                _prune_runs_dir(runs_dir, spec.history, protect=frozenset({run_id}))
 
 
 def resolve_run(

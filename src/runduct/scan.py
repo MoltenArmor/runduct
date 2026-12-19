@@ -34,6 +34,7 @@ class PipelineYamlConf(TypedDict, total=False):
     description: str
     max_workers: int
     concurrency: int | None
+    history: int | None
     fail_fast: bool
     timeout: int | float | None
     retries: int
@@ -116,23 +117,13 @@ def scan_steps(root: Path) -> tuple[tuple[str, Path, Path], ...]:
     return tuple((d.name, d, d / "run") for d in dirs)
 
 
-def _parse_max_workers(raw: object) -> int:
-    if raw is None:
-        return 4
-    if isinstance(raw, bool) or not isinstance(raw, int):
-        raise TypeError(f"max_workers must be an integer, got: {type(raw).__name__}")
-    if raw < 1:
-        raise ValueError(f"max_workers must be >= 1, got: {raw}")
-    return raw
-
-
-def _parse_concurrency(raw: object) -> int | None:
+def _parse_positive_int(raw: object, field: str) -> int | None:
     if raw is None:
         return None
     if isinstance(raw, bool) or not isinstance(raw, int):
-        raise TypeError(f"concurrency must be an integer, got: {type(raw).__name__}")
+        raise TypeError(f"{field} must be an integer, got: {type(raw).__name__}")
     if raw < 1:
-        raise ValueError(f"concurrency must be >= 1, got: {raw}")
+        raise ValueError(f"{field} must be >= 1, got: {raw}")
     return raw
 
 
@@ -340,8 +331,14 @@ def scan_pipeline(root: Path) -> PipelineSpec:
     else:
         description = raw_desc.strip() or None
 
-    max_workers = _parse_max_workers(conf.get("max_workers"))
-    concurrency = _parse_concurrency(conf.get("concurrency"))
+    max_workers = (
+        mw
+        if (mw := _parse_positive_int(conf.get("max_workers"), "max_workers"))
+        is not None
+        else 4
+    )
+    concurrency = _parse_positive_int(conf.get("concurrency"), "concurrency")
+    history = _parse_positive_int(conf.get("history"), "history")
     fail_fast = _parse_fail_fast(conf.get("fail_fast"))
     default_timeout = _parse_timeout(conf.get("timeout"), f"pipeline {name!r}")
     default_retries = _parse_retries(conf.get("retries"), kind, f"pipeline {name!r}")
@@ -364,6 +361,7 @@ def scan_pipeline(root: Path) -> PipelineSpec:
         env=_parse_env(conf.get("env")),
         max_workers=max_workers,
         concurrency=concurrency,
+        history=history,
         fail_fast=fail_fast,
         timeout=default_timeout,
         retries=default_retries,

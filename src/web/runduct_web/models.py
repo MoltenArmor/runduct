@@ -30,6 +30,7 @@ class PipelinePayload(TypedDict):
     config_path: str | None
     max_workers: int
     concurrency: NotRequired[int | None]
+    history: NotRequired[int | None]
     fail_fast: bool
     timeout: float | None
     retries: int
@@ -137,6 +138,7 @@ class PipelineView:
     fail_fast: bool
     steps: tuple[StepView, ...]
     concurrency: int | None = None
+    history: int | None = None
     description: str | None = None
     env: tuple[str, ...] = ()
     timeout: float | None = None
@@ -155,6 +157,7 @@ class PipelineView:
             config_path=Path(cfg_path) if cfg_path is not None else None,
             max_workers=raw["max_workers"],
             concurrency=raw.get("concurrency"),
+            history=raw.get("history"),
             fail_fast=raw["fail_fast"],
             env=_format_env_items(raw["env"]),
             timeout=float(timeout) if timeout is not None else None,

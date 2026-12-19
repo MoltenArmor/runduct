@@ -32,6 +32,7 @@ Optional `pipeline.yaml` (or `pipeline.yml`):
 description: Example pipeline
 max_workers: 4           # Max parallel steps within one run (simple/artifact, default: 4)
 concurrency: 2           # Optional max concurrent runs of this pipeline (default: null = unlimited; fail-fast when full)
+history: 5               # Optional max recent runs to keep after each run (default: null = unlimited; protects live runs & --resume targets)
 fail_fast: true          # default: true
 timeout: 120             # Pipeline default timeout in seconds (steps may override or set null)
 retries: 1               # Pipeline default retries (simple/artifact only; steps may override)
@@ -104,10 +105,12 @@ runduct list [root] [--json]
 runduct inspect <pipeline_dir> [--json]
 runduct run <pipeline_dir> [--json] [--resume <run_id|latest>] [--step STEP] [--env KEY=VALUE ...]
 runduct runs <pipeline_dir | type@name> [--json]
+runduct prune <pipeline_dir | type@name> [--keep N] [--json]
 ```
 
 - `--step STEP` (`simple`/`artifact`): run a single step; on `artifact`, steps with upstream `inputs` require `--resume`.
 - `--env KEY=VALUE` (repeatable): inject or override a runtime env var without declaring it in `pipeline.yaml`.
+- `runduct prune`: delete oldest finished runs beyond `--keep N` (defaults to `pipeline.yaml` `history` when passed a directory; `--keep 0` removes all finished runs of a pipeline, including deleted ones). Always skips live runs (`.lock`) and upstream runs referenced by kept `--resume` artifact symlinks.
 
 ## State & Cache
 
@@ -132,7 +135,7 @@ Cache root precedence: `$RUNDUCT_CACHE` > `$CACHE_DIRECTORY` (systemd `CacheDire
 
 Directory retention summary:
 - **`work/` (`RUNDUCT_WORK_DIR`)**: scratch space only—do not store outputs you need later.
-- **`artifacts/` (`RUNDUCT_OUT*`)**: archived per run under `<run_dir>/artifacts/` and kept until you prune old runs; `runduct` does not copy final outputs to an external fixed path, so export them explicitly in your final step if an external consumer expects a fixed location.
+- **`artifacts/` (`RUNDUCT_OUT*`)**: archived per run under `<run_dir>/artifacts/` and kept until pruned via `history` or `runduct prune` (symlinked `--resume` sources are transitively protected while still referenced); `runduct` does not copy final outputs to an external fixed path, so export them explicitly in your final step if an external consumer expects a fixed location.
 - **`cache/` (`RUNDUCT_CACHE_DIR`)**: shared across runs of the same step for reusable data (never auto-cleaned).
 
 ## Isolation (systemd)
@@ -151,15 +154,11 @@ sudo systemctl start runduct@artifact@gpu-train.service
 
 - Customize secrets or extra permissions per static unit via `systemctl edit <unit>` (`EnvironmentFile=`, `LoadCredential=`, `ReadWritePaths=`, `PrivateNetwork=yes`), or per transient pipeline via prefix drop-ins (`/etc/systemd/system/runduct-run-<kind>-<name>-.service.d/`).
 - Keep binaries, venvs, and pipeline directories world-readable/executable (`0755`/`0644`) and outside `/home` or `/root` (`ProtectHome=yes`, e.g. `UV_PYTHON_INSTALL_DIR=/opt/python`).
-- Auto-prune old runs (example keeping 3 previous runs, skipping live concurrent runs via `.lock`) via drop-in:
-  ```ini
-  [Service]
-  ExecStartPre=-|ls -1t "%S/runduct/%i/runs/%i" | grep -xvF "latest" | tail -n +4 | xargs -r -I {} flock -n "%S/runduct/%i/runs/%i/{}/.lock" rm -rf -- "%S/runduct/%i/runs/%i/{}"
-  ```
-  (On systemd `< 258`, replace leading `|` with `/bin/sh -c '...'`.)
-- Clear a pipeline's cache manually (refused while the unit is active):
+- Auto-prune old runs declaratively via `history: N` in `pipeline.yaml` (applies consistently to CLI, static units, and WebUI transient runs), or trim them live-safely via `RUNDUCT_STATE=/var/lib/runduct/<id> runduct prune <id> --keep N`.
+- Wipe a template unit's state or cache directly with `systemctl clean` (refused while the template unit is active; ensure no WebUI transient runs for the same pipeline are active before `--what=state`):
   ```bash
   sudo systemctl clean --what=cache runduct@artifact@gpu-train.service
+  sudo systemctl clean --what=state runduct@artifact@gpu-train.service  # or --what=cache,state
   ```
   For automatic age-based cache expiration (default `14d`), install `systemd/tmpfiles.d/runduct.conf` to `/etc/tmpfiles.d/`.
 

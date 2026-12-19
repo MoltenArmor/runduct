@@ -116,6 +116,7 @@ class PipelineSpec:
     env: tuple[EnvItem, ...] = ()
     max_workers: int = 4
     concurrency: int | None = None
+    history: int | None = None
     fail_fast: bool = True
     timeout: float | None = None
     retries: int = 0
@@ -139,6 +140,7 @@ class PipelineSpec:
             "config_path": str(self.config_path) if self.config_path else None,
             "max_workers": self.max_workers,
             "concurrency": self.concurrency,
+            "history": self.history,
             "fail_fast": self.fail_fast,
             "timeout": self.timeout,
             "retries": self.retries,
