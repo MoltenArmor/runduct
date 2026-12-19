@@ -231,7 +231,7 @@ def build_step_env(
         and (cache_dir := raw_cache.split(":", 1)[0].strip())
     ):
         env["XDG_CACHE_HOME"] = cache_dir
-    for item in (*spec.env, *step.env):
+    for item in spec.env:
         match item:
             case str(key):
                 if (val := os.getenv(key)) is not None:

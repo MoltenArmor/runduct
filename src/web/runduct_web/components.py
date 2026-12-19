@@ -205,8 +205,10 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
             )
         if pipeline.retries:
             meta_items.append((_format_conf_key("retries"), str(pipeline.retries)))
-        if pipeline.env:
-            meta_items.append((_format_conf_key("env"), ", ".join(pipeline.env)))
+        if pipeline.formatted_env:
+            meta_items.append(
+                (_format_conf_key("env"), ", ".join(pipeline.formatted_env))
+            )
 
         children: list[AnyChildren] = [
             StatusBanner(
@@ -412,12 +414,6 @@ class StepConfContent(Component[NoChildren, StepConfContentAttrs]):
         )
         if pipeline_kind is not PipelineKind.STREAM:
             items.append((_format_conf_key("retries"), str(step.retries)))
-        items.append(
-            (
-                _format_conf_key("env"),
-                ", ".join(step.env) if step.env else "(none)",
-            )
-        )
 
         return Stack(
             Paragraph(Code(step.name)),

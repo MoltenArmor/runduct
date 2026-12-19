@@ -39,11 +39,11 @@ retries: 1               # Pipeline default retries (simple/artifact only; steps
 env:                     # Evaluated in order: str forwards from host (not persisted), mapping sets literal
   - LOG_LEVEL: info
   - LOG_LEVEL
+  - API_TOKEN
 
 steps:
   01_split:
     outputs: [left, right]
-    env: [API_TOKEN, { MODE: fast }]
     timeout: 60
     retries: 2
   02_left:
@@ -65,7 +65,7 @@ Topology rules:
 Steps do **not** inherit the full host environment. Variables are assembled in increasing precedence:
 
 1. **Minimal host baseline**: `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `TZ`, `TERM`, `XDG_*`, and systemd `*_DIRECTORY` (when `XDG_CACHE_HOME` is unset and `CACHE_DIRECTORY` is set, `XDG_CACHE_HOME` defaults to `CACHE_DIRECTORY`).
-2. **`pipeline.yaml` `env`**: pipeline-level `env`, then step-level `env` (bare string forwards the host variable if set—its value is never written to `spec.json`; mapping sets a literal value).
+2. **`pipeline.yaml` `env`**: evaluated in order (bare string forwards the host variable if set—its value is never written to `spec.json`; mapping sets a literal value).
 3. **Runtime overrides**: `RUNDUCT_OVERRIDE_ENV` (JSON object), then CLI `--env KEY=VALUE` (only keys—never values—are recorded in `events.jsonl`).
 4. **Built-in `RUNDUCT_*` variables** (always authoritative):
 
@@ -176,7 +176,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now runduct-web.service
 
 - Reads systemd-managed state (`RUNDUCT_STATE=/var/lib/runduct/<id>` via `CAP_DAC_READ_SEARCH`); CLI runs only appear if invoked with the same `RUNDUCT_STATE`.
 - Launches each run as an isolated transient unit (`runduct-run-<kind>-<name>-<nonce>.service`) via `systemd-run --system --collect --service-type=notify`, allowing concurrent runs up to `concurrency` while surfacing startup or concurrency-limit errors synchronously.
-- The **Runtime Env** panel (persisted in `/run/runduct-web/` tmpfs across reloads and `runduct-web` restarts, cleared on reboot) injects `RUNDUCT_OVERRIDE_ENV` via `--setenv`, and per-step **Run** passes `--step` / `--resume` directly to `runduct run`.
+- The **Runtime Env** panel (prefilled from `pipeline.yaml` `env` with defaults or `null`, and persisted in `/run/runduct-web/` tmpfs across reloads and `runduct-web` restarts, cleared on reboot) ignores `null` entries and injects non-`null` values as `RUNDUCT_OVERRIDE_ENV` via `--setenv`; per-step **Run** passes `--step` / `--resume` directly to `runduct run`.
 
 ## Container (mkosi / nspawn)
 

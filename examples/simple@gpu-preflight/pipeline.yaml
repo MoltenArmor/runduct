@@ -2,6 +2,7 @@ max_workers: 4
 fail_fast: true
 env:
   - CLUSTER_TAG: gpu-a100-sim
+  - NCCL_DEBUG: INFO
 
 steps:
   01_driver_check:
@@ -9,8 +10,6 @@ steps:
   02_nccl_bench:
     needs: [01_driver_check]
     retries: 1
-    env:
-      - NCCL_DEBUG: INFO
   02_mem_test:
     needs: [01_driver_check]
   03_report:

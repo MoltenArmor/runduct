@@ -212,7 +212,11 @@ class _WebViews:
             cur_run_id=cur_run_id,
             step_to_status=step_to_status,
             step_logs=step_logs,
-            env_json=self.drafts.read(pipeline.id),
+            env_json=(
+                draft
+                if (draft := self.drafts.read(pipeline.id)) is not None
+                else pipeline.default_env_json
+            ),
         )
 
     def build_pipeline_page(

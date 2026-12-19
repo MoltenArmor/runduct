@@ -263,7 +263,7 @@ class EnvDrafts:
 
 
 def parse_env_json(raw: str | None) -> Mapping[str, str]:
-    """Parse optional JSON object `{KEY: VALUE}` from the WebUI Env textarea."""
+    """Parse optional JSON object `{KEY: VALUE | null}` from the WebUI Env textarea."""
     if raw is None or not raw.strip():
         return {}
     try:
@@ -276,9 +276,11 @@ def parse_env_json(raw: str | None) -> Mapping[str, str]:
     for k, v in obj.items():
         if not isinstance(k, str) or not k or "=" in k or "\0" in k:
             raise ValueError(f"Invalid environment variable name: {k!r}")
+        if v is None:
+            continue
         if not isinstance(v, str):
             raise TypeError(
-                f"Env value for {k!r} must be a string, got {type(v).__name__}"
+                f"Env value for {k!r} must be a string or null, got {type(v).__name__}"
             )
         env[k] = v
     return env

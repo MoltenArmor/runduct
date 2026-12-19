@@ -1,6 +1,7 @@
 # pyright: standard
 """Immutable data models for runduct-web."""
 
+import json
 import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -9,6 +10,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import ClassVar, NotRequired, Self, TypedDict
 
+type EnvItem = str | tuple[str, str]
+
 
 class StepPayload(TypedDict):
     name: str
@@ -16,7 +19,6 @@ class StepPayload(TypedDict):
     needs: list[str]
     outputs: list[str]
     inputs: dict[str, str]
-    env: list[str | dict[str, str]]
     timeout: float | None
     retries: int
 
@@ -67,13 +69,13 @@ def _strip_or_none(value: str | None) -> str | None:
     return text if text else None
 
 
-def _format_env_items(raw: list[str | dict[str, str]]) -> tuple[str, ...]:
-    items: list[str] = []
+def _parse_env_items(raw: list[str | dict[str, str]]) -> tuple[EnvItem, ...]:
+    items: list[EnvItem] = []
     for entry in raw:
         if isinstance(entry, str):
             items.append(entry)
         else:
-            items.extend(f"{k}={v}" for k, v in entry.items())
+            items.extend(entry.items())
     return tuple(items)
 
 
@@ -108,7 +110,6 @@ class StepView:
     needs: tuple[str, ...] = ()
     outputs: tuple[str, ...] = ()
     inputs: Mapping[str, str] = field(default_factory=dict)
-    env: tuple[str, ...] = ()
     timeout: float | None = None
     retries: int = 0
 
@@ -121,7 +122,6 @@ class StepView:
             needs=tuple(raw["needs"]),
             outputs=tuple(raw["outputs"]),
             inputs=dict(raw["inputs"]),
-            env=_format_env_items(raw["env"]),
             timeout=float(timeout) if timeout is not None else None,
             retries=raw["retries"],
         )
@@ -140,7 +140,7 @@ class PipelineView:
     concurrency: int | None = None
     history: int | None = None
     description: str | None = None
-    env: tuple[str, ...] = ()
+    env: tuple[EnvItem, ...] = ()
     timeout: float | None = None
     retries: int = 0
 
@@ -159,11 +159,31 @@ class PipelineView:
             concurrency=raw.get("concurrency"),
             history=raw.get("history"),
             fail_fast=raw["fail_fast"],
-            env=_format_env_items(raw["env"]),
+            env=_parse_env_items(raw["env"]),
             timeout=float(timeout) if timeout is not None else None,
             retries=raw["retries"],
             steps=tuple(StepView.from_json(s) for s in raw["steps"]),
         )
+
+    @property
+    def formatted_env(self) -> tuple[str, ...]:
+        return tuple(
+            item if isinstance(item, str) else f"{item[0]}={item[1]}"
+            for item in self.env
+        )
+
+    @property
+    def default_env_json(self) -> str | None:
+        if not self.env:
+            return None
+        defaults: dict[str, str | None] = {}
+        for item in self.env:
+            match item:
+                case str(key):
+                    defaults.setdefault(key, None)
+                case (key, val):
+                    defaults[key] = val
+        return json.dumps(defaults, ensure_ascii=False, indent=2)
 
     _NONCE_BYTES: ClassVar[int] = 4
 

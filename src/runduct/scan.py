@@ -25,7 +25,6 @@ class StepYamlConf(TypedDict, total=False):
     needs: list[str]
     outputs: list[str]
     inputs: dict[str, str]
-    env: list[str | dict[str, object]]
     timeout: int | float | None
     retries: int
 
@@ -216,6 +215,11 @@ def _build_steps(
                 retries=default_retries,
             )
 
+        if "env" in sc:
+            raise ValueError(
+                f"Step {name!r} does not support 'env'; declare 'env' at pipeline level"
+            )
+
         outputs = step_to_outputs[name]
         raw_inputs = sc.get("inputs")
 
@@ -284,7 +288,6 @@ def _build_steps(
             needs=needs,
             outputs=outputs,
             inputs=inputs,
-            env=_parse_env(sc.get("env")),
             timeout=timeout,
             retries=retries,
         )

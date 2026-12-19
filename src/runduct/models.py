@@ -88,7 +88,6 @@ class StepSpec:
     needs: tuple[str, ...] = ()
     outputs: tuple[str, ...] = ()
     inputs: Mapping[str, PortRef] = field(default_factory=dict)
-    env: tuple[EnvItem, ...] = ()
     timeout: float | None = None
     retries: int = 0
 
@@ -100,7 +99,6 @@ class StepSpec:
             "needs": [*self.needs],
             "outputs": [*self.outputs],
             "inputs": {k: str(v) for k, v in self.inputs.items()},
-            "env": _format_env(self.env),
             "timeout": self.timeout,
             "retries": self.retries,
         }
