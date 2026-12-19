@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import subprocess
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -234,7 +235,14 @@ def parse_env_pairs(
     env: dict[str, str] = {}
     seen: set[str] = set()
     for raw_key, raw_val in zip(keys, vals, strict=True):
-        key, val = raw_key.strip(), raw_val.replace("\r\n", "\n")
+        key, val = (
+            raw_key.strip(),
+            re.sub(
+                r"\\([n\\])",
+                lambda m: "\n" if m.group(1) == "n" else "\\",
+                raw_val,
+            ),
+        )
         if not key:
             if val:
                 raise ValueError("Environment variable name cannot be empty")

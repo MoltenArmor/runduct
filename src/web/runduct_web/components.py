@@ -1,5 +1,5 @@
 # pyright: standard
-"""Ludic catalog components for runduct-web (zero custom JS)."""
+"""Ludic catalog components for runduct-web (zero custom CSS, zero custom JS)."""
 
 from collections.abc import Mapping
 from typing import NotRequired, override
@@ -14,6 +14,7 @@ from ludic.catalog.buttons import (
     ButtonSuccess,
     ButtonWarning,
 )
+from ludic.catalog.forms import FormField
 from ludic.catalog.headers import H1, H2, H3, H4
 from ludic.catalog.items import Key, Pairs, Value
 from ludic.catalog.layouts import Box, Cluster, Grid, Sidebar, Stack, WithSidebar
@@ -36,8 +37,6 @@ from ludic.html import (
     header,
     main,
     pre,
-    style,
-    textarea,
 )
 from ludic.html import (
     input as html_input,
@@ -276,21 +275,28 @@ class EnvRowAttrs(Attrs):
     readonly: NotRequired[bool]
 
 
-class EnvRow(Component[NoChildren, EnvRowAttrs]):
-    """Single key/value row with fixed-height multiline value textarea."""
+class EnvRow(FormField[NoChildren, EnvRowAttrs]):
+    """Single key/value row using standard Ludic FormField inputs."""
 
     @override
-    def render(self) -> div:
-        key, value, readonly = (
+    def render(self) -> Cluster:
+        key, val, readonly = (
             k if (k := self.attrs.get("key")) is not None else "",
-            self.attrs.get("value"),
+            v.replace("\\", "\\\\").replace("\n", "\\n")
+            if (v := self.attrs.get("value")) is not None
+            else "",
             bool(self.attrs.get("readonly")),
         )
-        action: AnyChildren = (
-            div()
+        key_style: CSSProperties = (
+            {"flex": "1", "min-inline-size": "0", "opacity": "0.75"}
+            if readonly
+            else {"flex": "1", "min-inline-size": "0"}
+        )
+        delete_btn = (
+            ButtonDanger("Delete", type="button", classes=["small"], disabled=True)
             if readonly
             else ButtonDanger(
-                "×",
+                "Delete",
                 type="button",
                 classes=["small"],
                 hx_delete="/partials/env-row",
@@ -298,22 +304,25 @@ class EnvRow(Component[NoChildren, EnvRowAttrs]):
                 hx_swap="outerHTML",
             )
         )
-        return div(
+        return Cluster(
             html_input(
                 type="text",
                 name="env_key",
                 value=key,
                 placeholder="KEY",
                 readonly=readonly,
+                style=key_style,
             ),
-            textarea(
-                *((value,) if value else ()),
+            html_input(
+                type="text",
                 name="env_val",
-                rows=1,
+                value=val,
                 placeholder="(unset)",
+                style={"flex": "1.3", "min-inline-size": "0"},
             ),
-            action,
-            classes=["env-row"],
+            delete_btn,
+            classes=["small", "env-row"],
+            style={"flex-wrap": "nowrap"},
         )
 
 
@@ -323,46 +332,6 @@ class EnvPanelAttrs(Attrs):
 
 class EnvPanel(Component[NoChildren, EnvPanelAttrs]):
     """Interactive runtime env key/value editor, kept outside polled fragments."""
-
-    styles = style.use(
-        lambda theme: {
-            ".env-panel": {
-                "min-inline-size": "min(100%, 38ch)",
-            },
-            ".env-row": {
-                "display": "grid",
-                "grid-template-columns": "minmax(0, 1fr) minmax(0, 1.3fr) 2rem",
-                "gap": theme.sizes.xxs,
-                "align-items": "center",
-            },
-            (".env-row input", ".env-row textarea"): {
-                "inline-size": "100%",
-                "height": theme.sizes.xxxxl,
-                "padding": f"{theme.sizes.xxxxs} {theme.sizes.xs}",
-                "border": (
-                    f"{theme.borders.thin} solid {theme.colors.light.darken(2)}"
-                ),
-                "border-radius": theme.rounding.normal,
-                "box-sizing": "border-box",
-                "font-family": "inherit",
-                "font-size": theme.fonts.size * 0.9,
-                "line-height": 1.4,
-                "background-color": theme.colors.white,
-            },
-            ".env-row textarea": {
-                "resize": "none",
-                "overflow-y": "auto",
-            },
-            ".env-row input[readonly]": {
-                "background-color": theme.colors.light,
-            },
-            (".env-row input:focus", ".env-row textarea:focus"): {
-                "outline": "none",
-                "border-color": theme.colors.light.darken(7),
-                "border-width": theme.borders.thin,
-            },
-        }
-    )
 
     @override
     def render(self) -> Box:
@@ -377,7 +346,7 @@ class EnvPanel(Component[NoChildren, EnvPanelAttrs]):
                     header(
                         H4("Runtime Env", classes=["no-block-margin"]),
                         Button(
-                            "+",
+                            "Add",
                             type="button",
                             classes=["small"],
                             hx_get="/partials/env-row",
@@ -391,7 +360,7 @@ class EnvPanel(Component[NoChildren, EnvPanelAttrs]):
                 ),
                 id="env-form",
             ),
-            classes=["small", "env-panel"],
+            classes=["small"],
         )
 
 
@@ -1019,7 +988,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
         return main(
             Stack(
                 title_bar,
-                WithSidebar(
+                Grid(
                     StatusPanel(
                         pipeline=pipeline,
                         active_units=units.for_pipeline(pipeline.id),
@@ -1027,7 +996,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                         systemd_error=units.error,
                         cur_run_id=cur_run_id,
                     ),
-                    Sidebar(EnvPanel(env_pairs=self.attrs["env_pairs"])),
+                    EnvPanel(env_pairs=self.attrs["env_pairs"]),
                 ),
                 TopologyPanel(
                     pipeline=pipeline,
