@@ -19,6 +19,7 @@ import json
 import os
 import secrets
 import shutil
+import sys
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -255,8 +256,21 @@ def _prune_runs_dir(
     if keep == 0:
         if (latest := runs_dir / "latest").is_symlink() and not latest.exists():
             latest.unlink(missing_ok=True)
-        if not any(_iter_run_dirs(runs_dir)) and not _has_active_slots(runs_dir):
-            remove_dir(runs_dir)
+        try:
+            remaining = [*runs_dir.iterdir()]
+        except OSError:
+            remaining = None
+        if (
+            remaining is not None
+            and len(remaining) == 1
+            and remaining[0].name == ".slots"
+            and not _has_active_slots(runs_dir)
+        ):
+            remove_dir(runs_dir / ".slots")
+        try:
+            runs_dir.rmdir()
+        except OSError:
+            pass
 
     return removed
 
@@ -438,7 +452,10 @@ def open_run(
             )
         finally:
             if spec.history is not None:
-                _prune_runs_dir(runs_dir, spec.history, protect=frozenset({run_id}))
+                try:
+                    _prune_runs_dir(runs_dir, spec.history, protect=frozenset({run_id}))
+                except OSError as exc:
+                    sys.stderr.write(f"runduct: warning: history prune failed: {exc}\n")
 
 
 def resolve_run(

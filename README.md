@@ -110,7 +110,7 @@ runduct prune <pipeline_dir | type@name> [--keep N] [--json]
 
 - `--step STEP` (`simple`/`artifact`): run a single step; on `artifact`, steps with upstream `inputs` require `--resume`.
 - `--env KEY=VALUE` (repeatable): inject or override a runtime env var without declaring it in `pipeline.yaml`.
-- `runduct prune`: delete oldest finished runs beyond `--keep N` (defaults to `pipeline.yaml` `history` when passed a directory; `--keep 0` removes all finished runs of a pipeline, including deleted ones). Always skips live runs (`.lock`) and upstream runs referenced by kept `--resume` artifact symlinks.
+- `runduct prune`: delete oldest finished runs beyond `--keep N` in the resolved state root (`~/.local/state/runduct` for non-root, `/var/lib/runduct` for `sudo`/root, or `$RUNDUCT_STATE`; defaults to `pipeline.yaml` `history` when passed a directory; `--keep 0` removes all finished runs, including deleted pipelines). Always skips live runs (`.lock`) and upstream runs referenced by kept `--resume` artifact symlinks.
 
 ## State & Cache
 
@@ -154,7 +154,7 @@ sudo systemctl start runduct@artifact@gpu-train.service
 
 - Customize secrets or extra permissions per static unit via `systemctl edit <unit>` (`EnvironmentFile=`, `LoadCredential=`, `ReadWritePaths=`, `PrivateNetwork=yes`), or per transient pipeline via prefix drop-ins (`/etc/systemd/system/runduct-run-<kind>-<name>-.service.d/`).
 - Keep binaries, venvs, and pipeline directories world-readable/executable (`0755`/`0644`) and outside `/home` or `/root` (`ProtectHome=yes`, e.g. `UV_PYTHON_INSTALL_DIR=/opt/python`).
-- Auto-prune old runs declaratively via `history: N` in `pipeline.yaml` (applies consistently to CLI, static units, and WebUI transient runs), or trim them live-safely via `RUNDUCT_STATE=/var/lib/runduct/<id> runduct prune <id> --keep N`.
+- Auto-prune old runs declaratively via `history: N` in `pipeline.yaml` (applies consistently to CLI, static units, and WebUI transient runs), or trim systemd-managed runs (`StateDirectory=runduct/%i`, `0700` owned by `runduct`) live-safely via `sudo RUNDUCT_STATE=/var/lib/runduct/<id> runduct prune <id> --keep N` (without `RUNDUCT_STATE`, `sudo runduct prune` targets the default root CLI state under `/var/lib/runduct`).
 - Wipe a template unit's state or cache directly with `systemctl clean` (refused while the template unit is active; ensure no WebUI transient runs for the same pipeline are active before `--what=state`):
   ```bash
   sudo systemctl clean --what=cache runduct@artifact@gpu-train.service
