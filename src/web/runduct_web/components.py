@@ -258,24 +258,24 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
 
 class EnvPanelAttrs(Attrs):
     pipeline_id: str
-    env_json: NotRequired[str | None]
+    env_yaml: NotRequired[str | None]
 
 
 class EnvPanel(Component[NoChildren, EnvPanelAttrs]):
-    """Persistent runtime env JSON editor, kept outside polled fragments."""
+    """Persistent runtime env YAML editor, kept outside polled fragments."""
 
     @override
     def render(self) -> Box:
         pid = _url_id(self.attrs["pipeline_id"])
-        env_json = self.attrs.get("env_json")
+        env_yaml = self.attrs.get("env_yaml")
         return Box(
             TextAreaField(
-                *((env_json,) if env_json else ()),
+                *((env_yaml,) if env_yaml else ()),
                 label="Runtime Env",
-                name="env_json",
+                name="env_yaml",
                 rows=20,
                 cols=36,
-                placeholder='{"KEY": "VALUE"}',
+                placeholder="KEY: VALUE",
                 hx_post=f"/pipelines/{pid}/env",
                 hx_trigger="change",
                 hx_swap="none",
@@ -506,7 +506,7 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
                     "Run",
                     classes=["small"],
                     hx_post=run_url,
-                    hx_include="#env_json",
+                    hx_include="#env_yaml",
                     hx_target="#pipeline-status",
                     hx_swap="outerHTML",
                 )
@@ -868,7 +868,7 @@ class PipelineDetailAttrs(Attrs):
     cur_run_id: NotRequired[str | None]
     step_to_status: Mapping[str, str]
     step_logs: NotRequired[StepLogs | None]
-    env_json: NotRequired[str | None]
+    env_yaml: NotRequired[str | None]
 
 
 class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
@@ -885,7 +885,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
             ButtonPrimary(
                 "Start",
                 hx_post=f"/pipelines/{pid}/start",
-                hx_include="#env_json",
+                hx_include="#env_yaml",
                 hx_target="#pipeline-status",
                 hx_swap="outerHTML",
             ),
@@ -922,7 +922,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                     Sidebar(
                         EnvPanel(
                             pipeline_id=pipeline.id,
-                            env_json=self.attrs.get("env_json"),
+                            env_yaml=self.attrs.get("env_yaml"),
                         )
                     ),
                 ),

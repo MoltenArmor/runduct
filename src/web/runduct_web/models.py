@@ -1,7 +1,6 @@
 # pyright: standard
 """Immutable data models for runduct-web."""
 
-import json
 import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -9,6 +8,8 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import ClassVar, NotRequired, Self, TypedDict
+
+import yaml
 
 type EnvItem = str | tuple[str, str]
 
@@ -173,7 +174,7 @@ class PipelineView:
         )
 
     @property
-    def default_env_json(self) -> str | None:
+    def default_env_yaml(self) -> str | None:
         if not self.env:
             return None
         defaults: dict[str, str | None] = {}
@@ -183,7 +184,7 @@ class PipelineView:
                     defaults.setdefault(key, None)
                 case (key, val):
                     defaults[key] = val
-        return json.dumps(defaults, ensure_ascii=False, indent=2)
+        return yaml.safe_dump(defaults, allow_unicode=True, sort_keys=False)
 
     _NONCE_BYTES: ClassVar[int] = 4
 

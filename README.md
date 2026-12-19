@@ -176,7 +176,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now runduct-web.service
 
 - Reads systemd-managed state (`RUNDUCT_STATE=/var/lib/runduct/<id>` via `CAP_DAC_READ_SEARCH`); CLI runs only appear if invoked with the same `RUNDUCT_STATE`.
 - Launches each run as an isolated transient unit (`runduct-run-<kind>-<name>-<nonce>.service`) via `systemd-run --system --collect --service-type=notify`, allowing concurrent runs up to `concurrency` while surfacing startup or concurrency-limit errors synchronously.
-- The **Runtime Env** panel (prefilled from `pipeline.yaml` `env` with defaults or `null`, and persisted in `/run/runduct-web/` tmpfs across reloads and `runduct-web` restarts, cleared on reboot) ignores `null` entries and injects non-`null` values as `RUNDUCT_OVERRIDE_ENV` via `--setenv`; per-step **Run** passes `--step` / `--resume` directly to `runduct run`.
+- The **Runtime Env** panel uses a YAML mapping (prefilled from `pipeline.yaml` `env` with defaults or `null`, and persisted in `/run/runduct-web/` tmpfs across reloads and `runduct-web` restarts, cleared on reboot), ignores `null` entries, and injects non-`null` scalar values as `RUNDUCT_OVERRIDE_ENV` via `--setenv`; per-step **Run** passes `--step` / `--resume` directly to `runduct run`.
 
 ## Container (mkosi / nspawn)
 

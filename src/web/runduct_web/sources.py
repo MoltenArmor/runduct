@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict, cast
 
+import yaml
+
 from runduct_web.models import (
     JournalBatch,
     JournalEntry,
@@ -239,22 +241,22 @@ def _write_text_atomic(target: Path, text: str) -> None:
 
 @dataclass(frozen=True, slots=True)
 class EnvDrafts:
-    """Tmpfs-backed per-pipeline runtime env JSON drafts."""
+    """Tmpfs-backed per-pipeline runtime env YAML drafts."""
 
     root: Path
 
     def path_for(self, pipeline_id: str) -> Path:
-        return self.root / f"{pipeline_id}.json"
+        return self.root / f"{pipeline_id}.yaml"
 
     def read(self, pipeline_id: str) -> str | None:
-        """Read a pipeline's saved runtime env JSON draft from tmpfs, if present."""
+        """Read a pipeline's saved runtime env YAML draft from tmpfs, if present."""
         try:
             return self.path_for(pipeline_id).read_text(encoding="utf-8")
         except OSError:
             return None
 
     def write(self, pipeline_id: str, raw: str) -> None:
-        """Atomically save a pipeline's runtime env JSON draft, or remove it if blank."""
+        """Atomically save a pipeline's runtime env YAML draft, or remove it if blank."""
         target = self.path_for(pipeline_id)
         if not raw.strip():
             target.unlink(missing_ok=True)
@@ -262,27 +264,29 @@ class EnvDrafts:
         _write_text_atomic(target, raw)
 
 
-def parse_env_json(raw: str | None) -> Mapping[str, str]:
-    """Parse optional JSON object `{KEY: VALUE | null}` from the WebUI Env textarea."""
+def parse_env_yaml(raw: str | None) -> Mapping[str, str]:
+    """Parse optional YAML mapping `{KEY: VALUE | null}` from the WebUI Env textarea."""
     if raw is None or not raw.strip():
         return {}
     try:
-        obj = cast(object, json.loads(raw))
-    except ValueError as exc:
-        raise ValueError(f"Invalid Env JSON: {exc}") from exc
+        obj = cast(object, yaml.safe_load(raw))
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid Env YAML: {exc}") from exc
+    if obj is None:
+        return {}
     if not isinstance(obj, dict):
-        raise TypeError('Env must be a JSON object, e.g. {"KEY": "VALUE"}')
+        raise TypeError("Env must be a YAML mapping, e.g. KEY: VALUE")
     env: dict[str, str] = {}
     for k, v in obj.items():
         if not isinstance(k, str) or not k or "=" in k or "\0" in k:
             raise ValueError(f"Invalid environment variable name: {k!r}")
         if v is None:
             continue
-        if not isinstance(v, str):
+        if isinstance(v, (dict, list)):
             raise TypeError(
-                f"Env value for {k!r} must be a string or null, got {type(v).__name__}"
+                f"Env value for {k!r} must be a scalar or null, got {type(v).__name__}"
             )
-        env[k] = v
+        env[k] = str(v)
     return env
 
 

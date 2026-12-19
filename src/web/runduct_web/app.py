@@ -38,7 +38,7 @@ from runduct_web.sources import (
     fetch_pipelines,
     fetch_runs,
     load_step_statuses,
-    parse_env_json,
+    parse_env_yaml,
     read_step_logs,
     read_step_script,
 )
@@ -57,10 +57,10 @@ def _get_query_param(request: Request, name: str) -> str | None:
     return v if (v := raw.strip()) else None
 
 
-async def _read_env_json(request: Request) -> str | None:
+async def _read_env_yaml(request: Request) -> str | None:
     body = (await request.body()).decode("utf-8", errors="replace")
     form = parse_qs(body, keep_blank_values=True)
-    return vals[0] if (vals := form.get("env_json")) else None
+    return vals[0] if (vals := form.get("env_yaml")) else None
 
 
 def _not_found(detail: str) -> LudicResponse:
@@ -156,7 +156,7 @@ class _WebViews:
         try:
             if raw_env is not None:
                 self.drafts.write(pipeline.id, raw_env)
-            override_env = parse_env_json(raw_env)
+            override_env = parse_env_yaml(raw_env)
         except (OSError, ValueError, TypeError) as exc:
             return self.build_status_update(pipelines, pipeline, action_error=str(exc))
 
@@ -212,10 +212,10 @@ class _WebViews:
             cur_run_id=cur_run_id,
             step_to_status=step_to_status,
             step_logs=step_logs,
-            env_json=(
+            env_yaml=(
                 draft
                 if (draft := self.drafts.read(pipeline.id)) is not None
-                else pipeline.default_env_json
+                else pipeline.default_env_yaml
             ),
         )
 
@@ -326,7 +326,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         _, pipeline = views.fetch_pipeline(pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
-        if (raw_env := await _read_env_json(request)) is not None:
+        if (raw_env := await _read_env_yaml(request)) is not None:
             views.drafts.write(pipeline.id, raw_env)
         return Response(status_code=204)
 
@@ -338,7 +338,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         pipelines, pipeline = views.fetch_pipeline(pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
-        return views.dispatch_start(pipelines, pipeline, await _read_env_json(request))
+        return views.dispatch_start(pipelines, pipeline, await _read_env_yaml(request))
 
     @app.post("/pipelines/{pipeline_id}/stop")
     def pipeline_stop(
@@ -414,7 +414,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         return views.dispatch_start(
             pipelines,
             pipeline,
-            await _read_env_json(request),
+            await _read_env_yaml(request),
             step=step,
             resume=resume,
         )
