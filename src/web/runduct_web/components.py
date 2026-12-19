@@ -158,12 +158,6 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
         state = self.attrs["state"]
         cur_run_id = self.attrs.get("cur_run_id")
         action_error = self.attrs.get("action_error")
-        pid = _url_id(pipeline.id)
-        status_url = (
-            f"/pipelines/{pid}/status?{urlencode({'run_id': cur_run_id})}"
-            if cur_run_id is not None
-            else f"/pipelines/{pid}/status"
-        )
 
         meta_items: list[tuple[str, str]] = [
             ("Kind", str(pipeline.kind)),
@@ -191,49 +185,7 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
         if pipeline.env:
             meta_items.append((_format_conf_key("env"), ", ".join(pipeline.env)))
 
-        controls = Cluster(
-            ButtonPrimary(
-                "Start",
-                hx_post=f"/pipelines/{pid}/start",
-                hx_include="#env_json",
-                hx_target="#pipeline-status",
-                hx_swap="outerHTML",
-            ),
-            ButtonDanger(
-                "Stop",
-                hx_post=f"/pipelines/{pid}/stop",
-                hx_target="#pipeline-status",
-                hx_swap="outerHTML",
-            ),
-            ButtonSecondary(
-                "Restart",
-                hx_post=f"/pipelines/{pid}/restart",
-                hx_include="#env_json",
-                hx_target="#pipeline-status",
-                hx_swap="outerHTML",
-            ),
-            Button(
-                "Refresh",
-                hx_get=status_url,
-                hx_target="#pipeline-status",
-                hx_swap="outerHTML",
-            ),
-            Button(
-                "Env",
-                type="button",
-                popovertarget="env-dialog",
-            ),
-            classes=["small"],
-        )
-
-        title_bar = header(
-            H2(pipeline.id, classes=["no-block-margin"]),
-            controls,
-            classes=["cluster", "justify-space-between", "align-center"],
-        )
-
         children: list[AnyChildren] = [
-            title_bar,
             StatusBanner(state=state, description=pipeline.description),
         ]
         if action_error is not None:
@@ -247,10 +199,43 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
 
         panel = Stack(*children, id="pipeline-status", classes=["small"])
         if state.is_busy or self.attrs.get("force_poll", False):
-            panel.attrs["hx_get"] = status_url
+            pid = _url_id(pipeline.id)
+            panel.attrs["hx_get"] = (
+                f"/pipelines/{pid}/status?{urlencode({'run_id': cur_run_id})}"
+                if cur_run_id is not None
+                else f"/pipelines/{pid}/status"
+            )
             panel.attrs["hx_trigger"] = "every 2s"
             panel.attrs["hx_swap"] = "outerHTML"
         return panel
+
+
+class EnvPanelAttrs(Attrs):
+    pipeline_id: str
+    env_json: NotRequired[str | None]
+
+
+class EnvPanel(Component[NoChildren, EnvPanelAttrs]):
+    """Persistent runtime env JSON editor, kept outside polled fragments."""
+
+    @override
+    def render(self) -> Box:
+        pid = _url_id(self.attrs["pipeline_id"])
+        env_json = self.attrs.get("env_json")
+        return Box(
+            TextAreaField(
+                *((env_json,) if env_json else ()),
+                label="Runtime Env",
+                name="env_json",
+                rows=8,
+                cols=28,
+                placeholder='{"KEY": "VALUE"}',
+                hx_post=f"/pipelines/{pid}/env",
+                hx_trigger="change",
+                hx_swap="none",
+            ),
+            classes=["small"],
+        )
 
 
 class PopoverDialogAttrs(Attrs):
@@ -285,24 +270,6 @@ class PopoverDialog(Component[AnyChildren, PopoverDialogAttrs]):
             attrs={"popover": "auto"},
             classes=["box"],
             style=style,
-        )
-
-
-class EnvDialog(Component[NoChildren, Attrs]):
-    """Native HTML popover dialog for runtime env JSON, kept outside polled fragments."""
-
-    @override
-    def render(self) -> PopoverDialog:
-        return PopoverDialog(
-            Paragraph("JSON object passed to Start, Restart, and single-step Run."),
-            TextAreaField(
-                name="env_json",
-                rows=6,
-                cols=48,
-                placeholder='{"KEY": "VALUE"}',
-            ),
-            dialog_id="env-dialog",
-            title="Runtime Env",
         )
 
 
@@ -852,6 +819,7 @@ class PipelineDetailAttrs(Attrs):
     cur_run_id: NotRequired[str | None]
     step_to_status: Mapping[str, str]
     step_logs: NotRequired[StepLogs | None]
+    env_json: NotRequired[str | None]
 
 
 class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
@@ -859,12 +827,57 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
     def render(self) -> main:
         pipeline = self.attrs["pipeline"]
         state = self.attrs["state"]
+        cur_run_id = self.attrs.get("cur_run_id")
+        pid = _url_id(pipeline.id)
+        controls = Cluster(
+            ButtonPrimary(
+                "Start",
+                hx_post=f"/pipelines/{pid}/start",
+                hx_include="#env_json",
+                hx_target="#pipeline-status",
+                hx_swap="outerHTML",
+            ),
+            ButtonDanger(
+                "Stop",
+                hx_post=f"/pipelines/{pid}/stop",
+                hx_target="#pipeline-status",
+                hx_swap="outerHTML",
+            ),
+            ButtonSecondary(
+                "Restart",
+                hx_post=f"/pipelines/{pid}/restart",
+                hx_include="#env_json",
+                hx_target="#pipeline-status",
+                hx_swap="outerHTML",
+            ),
+            Button(
+                "Refresh",
+                hx_get=f"/pipelines/{pid}/status",
+                hx_target="#pipeline-status",
+                hx_swap="outerHTML",
+            ),
+            classes=["small"],
+        )
+        title_bar = header(
+            H2(pipeline.id, classes=["no-block-margin"]),
+            controls,
+            classes=["cluster", "justify-space-between", "align-center"],
+        )
         return main(
             Stack(
-                StatusPanel(
-                    pipeline=pipeline,
-                    state=state,
-                    cur_run_id=self.attrs.get("cur_run_id"),
+                title_bar,
+                WithSidebar(
+                    StatusPanel(
+                        pipeline=pipeline,
+                        state=state,
+                        cur_run_id=cur_run_id,
+                    ),
+                    Sidebar(
+                        EnvPanel(
+                            pipeline_id=pipeline.id,
+                            env_json=self.attrs.get("env_json"),
+                        )
+                    ),
                 ),
                 TopologyPanel(
                     pipeline=pipeline,
@@ -878,7 +891,6 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                 ),
                 JournalPanel(pipeline_id=pipeline.id),
             ),
-            EnvDialog(),
             StepScriptDialog(),
             StepConfDialog(),
             id="main",

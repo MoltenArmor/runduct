@@ -94,6 +94,7 @@ class WebConfig:
     runduct_bin: str = "runduct"
     state_base: Path = Path("/var/lib/runduct")
     env_dir: Path = Path("/run/runduct/envs")
+    draft_dir: Path = Path("/run/runduct-web")
 
 
 @dataclass(frozen=True, slots=True)

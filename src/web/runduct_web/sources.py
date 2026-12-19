@@ -33,13 +33,6 @@ class _EventRecord(TypedDict):
     status: str
 
 
-_SHOW_PROPS = (
-    "LoadState,ActiveState,SubState,Result,"
-    "ActiveEnterTimestamp,ExecMainExitTimestamp,ExecMainStatus,Description"
-)
-_UNIT_PATTERNS = ("runduct@*.service", "runduct-stream@*.service")
-
-
 def _run_cmd(
     cmd: tuple[str, ...],
     *,
@@ -66,63 +59,165 @@ def fetch_pipelines(cfg: WebConfig) -> tuple[PipelineView, ...]:
     return tuple(PipelineView.from_json(item) for item in raw)
 
 
-def fetch_unit_states(units: tuple[str, ...]) -> Mapping[str, UnitState]:
-    """Batch-query system-level systemd unit states and left-join against known units."""
-    if not units:
-        return {}
-    try:
-        proc = _run_cmd(
-            (
-                "systemctl",
-                "--system",
-                "list-units",
-                "--all",
-                "--no-pager",
-                "--output=json",
-                "--",
-                *_UNIT_PATTERNS,
+class Systemd:
+    """System-level systemd & journald CLI adapter."""
+
+    _SHOW_PROPS = (
+        "LoadState,ActiveState,SubState,Result,"
+        "ActiveEnterTimestamp,ExecMainExitTimestamp,ExecMainStatus,Description"
+    )
+    _UNIT_PATTERNS = ("runduct@*.service", "runduct-stream@*.service")
+
+    @classmethod
+    def fetch_states(cls, units: tuple[str, ...]) -> Mapping[str, UnitState]:
+        """Batch-query system-level systemd unit states and left-join against known units."""
+        if not units:
+            return {}
+        try:
+            proc = _run_cmd(
+                (
+                    "systemctl",
+                    "--system",
+                    "list-units",
+                    "--all",
+                    "--no-pager",
+                    "--output=json",
+                    "--",
+                    *cls._UNIT_PATTERNS,
+                )
             )
-        )
-    except OSError as exc:
-        return {u: UnitState.unknown(u, str(exc)) for u in units}
+        except OSError as exc:
+            return {u: UnitState.unknown(u, str(exc)) for u in units}
 
-    if proc.returncode != 0:
-        err = proc.stderr.strip() or f"exit {proc.returncode}"
-        return {u: UnitState.unknown(u, err) for u in units}
+        if proc.returncode != 0:
+            err = proc.stderr.strip() or f"exit {proc.returncode}"
+            return {u: UnitState.unknown(u, err) for u in units}
 
-    unit_to_state: dict[str, UnitState] = {}
-    if proc.stdout.strip():
-        raw = cast(list[UnitListEntry], cast(object, json.loads(proc.stdout)))
-        unit_to_state = {
-            entry["unit"]: UnitState.from_list_entry(entry) for entry in raw
-        }
+        unit_to_state: dict[str, UnitState] = {}
+        if proc.stdout.strip():
+            raw = cast(list[UnitListEntry], cast(object, json.loads(proc.stdout)))
+            unit_to_state = {
+                entry["unit"]: UnitState.from_list_entry(entry) for entry in raw
+            }
 
-    return {u: unit_to_state.get(u, UnitState(unit=u)) for u in units}
+        return {u: unit_to_state.get(u, UnitState(unit=u)) for u in units}
 
-
-def fetch_unit_state(unit: str) -> UnitState:
-    """Query detailed properties for a single system-level systemd unit."""
-    try:
-        proc = _run_cmd(
-            (
-                "systemctl",
-                "--system",
-                "show",
-                "--no-pager",
-                "-p",
-                _SHOW_PROPS,
-                "--",
-                unit,
+    @classmethod
+    def fetch_state(cls, unit: str) -> UnitState:
+        """Query detailed properties for a single system-level systemd unit."""
+        try:
+            proc = _run_cmd(
+                (
+                    "systemctl",
+                    "--system",
+                    "show",
+                    "--no-pager",
+                    "-p",
+                    cls._SHOW_PROPS,
+                    "--",
+                    unit,
+                )
             )
+        except OSError as exc:
+            return UnitState.unknown(unit, str(exc))
+
+        if proc.returncode != 0:
+            err = proc.stderr.strip() or f"exit {proc.returncode}"
+            return UnitState.unknown(unit, err)
+
+        return UnitState.from_show_output(unit, proc.stdout)
+
+    @staticmethod
+    def run_action(unit: str, action: UnitAction) -> None:
+        """Trigger start/stop/restart on a system-level systemd unit without blocking."""
+        try:
+            proc = _run_cmd(
+                ("systemctl", "--system", str(action), "--no-block", "--", unit)
+            )
+        except OSError as exc:
+            raise RuntimeError(str(exc)) from exc
+        if proc.returncode != 0:
+            msg = (
+                proc.stderr.strip()
+                or f"systemctl {action} exited with {proc.returncode}"
+            )
+            raise RuntimeError(msg)
+
+    @staticmethod
+    def fetch_journal(
+        unit: str,
+        *,
+        cursor: str | None = None,
+        lines: int = 80,
+    ) -> JournalBatch:
+        """Read pipeline logs from system journald via `journalctl --output=json`."""
+        cmd: tuple[str, ...] = (
+            "journalctl",
+            "--system",
+            "--no-pager",
+            "--output=json",
+            "-u",
+            unit,
+            *(
+                (f"--after-cursor={cursor}",)
+                if cursor is not None
+                else ("-n", str(lines))
+            ),
         )
-    except OSError as exc:
-        return UnitState.unknown(unit, str(exc))
+        try:
+            proc = _run_cmd(cmd)
+        except OSError as exc:
+            return JournalBatch(entries=(), cursor=cursor, error=str(exc))
 
-    if proc.returncode != 0:
-        err = proc.stderr.strip() or f"exit {proc.returncode}"
-        return UnitState.unknown(unit, err)
+        if proc.returncode != 0:
+            err = proc.stderr.strip() or f"journalctl exited with {proc.returncode}"
+            return JournalBatch(entries=(), cursor=cursor, error=err)
 
-    return UnitState.from_show_output(unit, proc.stdout)
+        entries: list[JournalEntry] = []
+        last_cursor = cursor
+        for line in proc.stdout.splitlines():
+            if not line.strip():
+                continue
+            obj = cast(JournalRecord, cast(object, json.loads(line)))
+            last_cursor = obj["__CURSOR"]
+            entries.append(JournalEntry.from_record(obj))
+        return JournalBatch(entries=tuple(entries), cursor=last_cursor)
+
+
+def _write_text_atomic(target: Path, text: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.parent / f".{target.name}.{secrets.token_hex(4)}.tmp"
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+@dataclass(frozen=True, slots=True)
+class EnvDrafts:
+    """Tmpfs-backed per-pipeline runtime env JSON drafts."""
+
+    root: Path
+
+    def path_for(self, pipeline_id: str) -> Path:
+        return self.root / f"{pipeline_id}.json"
+
+    def read(self, pipeline_id: str) -> str | None:
+        """Read a pipeline's saved runtime env JSON draft from tmpfs, if present."""
+        try:
+            return self.path_for(pipeline_id).read_text(encoding="utf-8")
+        except OSError:
+            return None
+
+    def write(self, pipeline_id: str, raw: str) -> None:
+        """Atomically save a pipeline's runtime env JSON draft, or remove it if blank."""
+        target = self.path_for(pipeline_id)
+        if not raw.strip():
+            target.unlink(missing_ok=True)
+            return
+        _write_text_atomic(target, raw)
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,29 +293,9 @@ class OverrideEnv:
             self.clear(env_dir, pipeline_id)
             return None
 
-        env_dir.mkdir(parents=True, exist_ok=True)
         target = self.path_for(env_dir, pipeline_id)
-        tmp = env_dir / f".override-{pipeline_id}.{secrets.token_hex(4)}.tmp"
-        try:
-            tmp.write_text(text, encoding="utf-8")
-            tmp.replace(target)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
+        _write_text_atomic(target, text)
         return target
-
-
-def run_unit_action(unit: str, action: UnitAction) -> None:
-    """Trigger start/stop/restart on a system-level systemd unit without blocking."""
-    try:
-        proc = _run_cmd(
-            ("systemctl", "--system", str(action), "--no-block", "--", unit)
-        )
-    except OSError as exc:
-        raise RuntimeError(str(exc)) from exc
-    if proc.returncode != 0:
-        msg = proc.stderr.strip() or f"systemctl {action} exited with {proc.returncode}"
-        raise RuntimeError(msg)
 
 
 def fetch_runs(cfg: WebConfig, pipeline_id: str) -> tuple[RunView, ...]:
@@ -335,43 +410,3 @@ def read_step_script(
         content=data.decode("utf-8", errors="replace"),
         truncated=truncated,
     )
-
-
-def fetch_journal(
-    unit: str,
-    *,
-    cursor: str | None = None,
-    lines: int = 80,
-) -> JournalBatch:
-    """Read pipeline logs from system journald via `journalctl --output=json`."""
-    cmd: tuple[str, ...] = (
-        "journalctl",
-        "--system",
-        "--no-pager",
-        "--output=json",
-        "-u",
-        unit,
-        *(
-            (f"--after-cursor={cursor}",)
-            if cursor is not None
-            else ("-n", str(lines))
-        ),
-    )
-    try:
-        proc = _run_cmd(cmd)
-    except OSError as exc:
-        return JournalBatch(entries=(), cursor=cursor, error=str(exc))
-
-    if proc.returncode != 0:
-        err = proc.stderr.strip() or f"journalctl exited with {proc.returncode}"
-        return JournalBatch(entries=(), cursor=cursor, error=err)
-
-    entries: list[JournalEntry] = []
-    last_cursor = cursor
-    for line in proc.stdout.splitlines():
-        if not line.strip():
-            continue
-        obj = cast(JournalRecord, cast(object, json.loads(line)))
-        last_cursor = obj["__CURSOR"]
-        entries.append(JournalEntry.from_record(obj))
-    return JournalBatch(entries=tuple(entries), cursor=last_cursor)

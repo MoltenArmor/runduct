@@ -10,7 +10,7 @@ ExecStart=/opt/runduct/.venv/bin/runduct-web /pipelines --runduct-bin /opt/rundu
 Environment=PYTHONUNBUFFERED=1
 Restart=on-failure
 RestartSec=5s
-RuntimeDirectory=runduct/envs
+RuntimeDirectory=runduct/envs runduct-web
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 UMask=0077
