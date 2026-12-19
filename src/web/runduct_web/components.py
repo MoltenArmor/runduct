@@ -267,7 +267,7 @@ class EnvPanel(Component[NoChildren, EnvPanelAttrs]):
                 *((env_json,) if env_json else ()),
                 label="Runtime Env",
                 name="env_json",
-                rows=24,
+                rows=20,
                 cols=36,
                 placeholder='{"KEY": "VALUE"}',
                 hx_post=f"/pipelines/{pid}/env",
