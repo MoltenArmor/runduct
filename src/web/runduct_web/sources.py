@@ -5,10 +5,11 @@ import json
 import os
 import secrets
 import subprocess
+from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Self, TypedDict, cast
+from typing import TypedDict, cast
 
 from runduct_web.models import (
     JournalBatch,
@@ -20,8 +21,8 @@ from runduct_web.models import (
     RunView,
     StepLogs,
     StepScript,
-    UnitAction,
     UnitListEntry,
+    UnitSnapshot,
     UnitState,
     WebConfig,
 )
@@ -62,24 +63,24 @@ def fetch_pipelines(cfg: WebConfig) -> tuple[PipelineView, ...]:
 class Systemd:
     """System-level systemd & journald CLI adapter."""
 
-    _SHOW_PROPS = (
-        "LoadState,ActiveState,SubState,Result,"
-        "ActiveEnterTimestamp,ExecMainExitTimestamp,ExecMainStatus,Description"
+    _UNIT_PATTERNS = (
+        "runduct-run-*.service",
+        "runduct@*.service",
+        "runduct-stream@*.service",
     )
-    _UNIT_PATTERNS = ("runduct@*.service", "runduct-stream@*.service")
 
     @classmethod
-    def fetch_states(cls, units: tuple[str, ...]) -> Mapping[str, UnitState]:
-        """Batch-query system-level systemd unit states and left-join against known units."""
-        if not units:
-            return {}
+    def fetch_units(cls, pipelines: tuple[PipelineView, ...]) -> UnitSnapshot:
+        """Batch-query busy runduct units (transient + static) grouped by pipeline ID."""
+        if not pipelines:
+            return UnitSnapshot()
         try:
             proc = _run_cmd(
                 (
                     "systemctl",
                     "--system",
                     "list-units",
-                    "--all",
+                    "--state=activating,active,deactivating,reloading",
                     "--no-pager",
                     "--output=json",
                     "--",
@@ -87,77 +88,118 @@ class Systemd:
                 )
             )
         except OSError as exc:
-            return {u: UnitState.unknown(u, str(exc)) for u in units}
+            return UnitSnapshot(error=str(exc))
 
         if proc.returncode != 0:
             err = proc.stderr.strip() or f"exit {proc.returncode}"
-            return {u: UnitState.unknown(u, err) for u in units}
+            return UnitSnapshot(error=err)
 
-        unit_to_state: dict[str, UnitState] = {}
+        unit_map: defaultdict[str, list[UnitState]] = defaultdict(list)
         if proc.stdout.strip():
             raw = cast(list[UnitListEntry], cast(object, json.loads(proc.stdout)))
-            unit_to_state = {
-                entry["unit"]: UnitState.from_list_entry(entry) for entry in raw
-            }
+            for entry in raw:
+                state = UnitState.from_list_entry(entry)
+                if not state.is_busy:
+                    continue
+                for p in pipelines:
+                    if p.matches_unit(state.unit):
+                        unit_map[p.id].append(state)
+                        break
 
-        return {u: unit_to_state.get(u, UnitState(unit=u)) for u in units}
+        return UnitSnapshot(
+            pipeline_to_units={
+                p.id: (
+                    tuple(sorted(units, key=lambda s: s.unit))
+                    if (units := unit_map.get(p.id)) is not None
+                    else ()
+                )
+                for p in pipelines
+            }
+        )
 
     @classmethod
-    def fetch_state(cls, unit: str) -> UnitState:
-        """Query detailed properties for a single system-level systemd unit."""
-        try:
-            proc = _run_cmd(
+    def start_run(
+        cls,
+        cfg: WebConfig,
+        pipeline: PipelineView,
+        *,
+        step: str | None = None,
+        resume: str | None = None,
+        override_env: Mapping[str, str] | None = None,
+    ) -> str:
+        """Start an isolated transient run via `systemd-run --service-type=notify`."""
+        unit = pipeline.generate_transient_unit()
+        cmd = (
+            "systemd-run",
+            "--system",
+            "--collect",
+            f"--unit={unit}",
+            f"--description=runduct pipeline ({pipeline.id})",
+            "--service-type=notify",
+            f"--property=StateDirectory=runduct/{pipeline.id}",
+            f"--property=CacheDirectory=runduct/{pipeline.id}",
+            *(
                 (
-                    "systemctl",
-                    "--system",
-                    "show",
-                    "--no-pager",
-                    "-p",
-                    cls._SHOW_PROPS,
-                    "--",
-                    unit,
+                    f"--setenv=RUNDUCT_OVERRIDE_ENV={json.dumps(dict(override_env), ensure_ascii=True)}",
                 )
-            )
-        except OSError as exc:
-            return UnitState.unknown(unit, str(exc))
+                if override_env
+                else ()
+            ),
+            "--",
+            cfg.runduct_bin,
+            "run",
+            str(pipeline.root),
+            *(("--step", step) if step is not None else ()),
+            *(("--resume", resume) if resume is not None else ()),
+        )
+
+        try:
+            proc = _run_cmd(cmd, timeout=15.0)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError(str(exc)) from exc
 
         if proc.returncode != 0:
-            err = proc.stderr.strip() or f"exit {proc.returncode}"
-            return UnitState.unknown(unit, err)
-
-        return UnitState.from_show_output(unit, proc.stdout)
+            lines, err = (
+                [
+                    msg
+                    for e in cls.fetch_journal((unit,), lines=10).entries
+                    if e.message and (msg := e.message.strip())
+                ],
+                proc.stderr.strip() or f"systemd-run exited with {proc.returncode}",
+            )
+            raise RuntimeError(f"{lines[-1]} ({err})" if lines else err)
+        return unit
 
     @staticmethod
-    def run_action(unit: str, action: UnitAction) -> None:
-        """Trigger start/stop/restart on a system-level systemd unit without blocking."""
+    def stop_units(units: tuple[str, ...]) -> None:
+        """Stop one or more system-level systemd units without blocking."""
+        if not units:
+            return
         try:
-            proc = _run_cmd(
-                ("systemctl", "--system", str(action), "--no-block", "--", unit)
-            )
+            proc = _run_cmd(("systemctl", "--system", "stop", "--no-block", "--", *units))
         except OSError as exc:
             raise RuntimeError(str(exc)) from exc
         if proc.returncode != 0:
-            msg = (
-                proc.stderr.strip()
-                or f"systemctl {action} exited with {proc.returncode}"
-            )
+            msg = proc.stderr.strip() or f"systemctl stop exited with {proc.returncode}"
             raise RuntimeError(msg)
 
     @staticmethod
     def fetch_journal(
-        unit: str,
+        units: tuple[str, ...],
         *,
         cursor: str | None = None,
         lines: int = 80,
     ) -> JournalBatch:
         """Read pipeline logs from system journald via `journalctl --output=json`."""
+        if not units:
+            return JournalBatch(entries=(), cursor=cursor)
+        unit_args = tuple(arg for u in units for arg in ("-u", u))
         cmd: tuple[str, ...] = (
             "journalctl",
             "--system",
             "--no-pager",
             "--output=json",
-            "-u",
-            unit,
+            *unit_args,
             *(
                 (f"--after-cursor={cursor}",)
                 if cursor is not None
@@ -173,15 +215,15 @@ class Systemd:
             err = proc.stderr.strip() or f"journalctl exited with {proc.returncode}"
             return JournalBatch(entries=(), cursor=cursor, error=err)
 
-        entries: list[JournalEntry] = []
-        last_cursor = cursor
-        for line in proc.stdout.splitlines():
-            if not line.strip():
-                continue
-            obj = cast(JournalRecord, cast(object, json.loads(line)))
-            last_cursor = obj["__CURSOR"]
-            entries.append(JournalEntry.from_record(obj))
-        return JournalBatch(entries=tuple(entries), cursor=last_cursor)
+        records = [
+            cast(JournalRecord, cast(object, json.loads(line)))
+            for line in proc.stdout.splitlines()
+            if line.strip()
+        ]
+        return JournalBatch(
+            entries=tuple(JournalEntry.from_record(r) for r in records),
+            cursor=records[-1]["__CURSOR"] if records else cursor,
+        )
 
 
 def _write_text_atomic(target: Path, text: str) -> None:
@@ -220,82 +262,26 @@ class EnvDrafts:
         _write_text_atomic(target, raw)
 
 
-@dataclass(frozen=True, slots=True)
-class OverrideEnv:
-    """One-shot systemd EnvironmentFile override (`override-<id>.env`)."""
-
-    step: str | None = None
-    resume: str | None = None
-    env: Mapping[str, str] = field(default_factory=dict)
-
-    @staticmethod
-    def _quote(value: str) -> str:
-        escaped = (
-            value.replace("\\", "\\\\")
-            .replace('"', '\\"')
-            .replace("\n", "\\n")
-            .replace("\r", "\\r")
-        )
-        return f'"{escaped}"'
-
-    @staticmethod
-    def path_for(env_dir: Path, pipeline_id: str) -> Path:
-        return env_dir / f"override-{pipeline_id}.env"
-
-    @classmethod
-    def from_env_json(
-        cls,
-        raw: str | None,
-        *,
-        step: str | None = None,
-        resume: str | None = None,
-    ) -> Self:
-        """Parse optional JSON object `{KEY: VALUE}` from the WebUI Env textarea."""
-        if raw is None or not raw.strip():
-            return cls(step=step, resume=resume)
-        try:
-            obj = cast(object, json.loads(raw))
-        except ValueError as exc:
-            raise ValueError(f"Invalid Env JSON: {exc}") from exc
-        if not isinstance(obj, dict):
-            raise TypeError('Env must be a JSON object, e.g. {"KEY": "VALUE"}')
-        env: dict[str, str] = {}
-        for k, v in obj.items():
-            if not isinstance(k, str) or not k or "=" in k or "\0" in k:
-                raise ValueError(f"Invalid environment variable name: {k!r}")
-            if not isinstance(v, str):
-                raise TypeError(
-                    f"Env value for {k!r} must be a string, got {type(v).__name__}"
-                )
-            env[k] = v
-        return cls(step=step, resume=resume, env=env)
-
-    def to_systemd_env(self) -> str:
-        lines: list[str] = []
-        if self.step is not None:
-            lines.append(f"RUNDUCT_OVERRIDE_STEP={self._quote(self.step)}")
-        if self.resume is not None:
-            lines.append(f"RUNDUCT_OVERRIDE_RESUME={self._quote(self.resume)}")
-        if self.env:
-            encoded = json.dumps(dict(self.env), ensure_ascii=True)
-            lines.append(f"RUNDUCT_OVERRIDE_ENV={self._quote(encoded)}")
-        return ("\n".join(lines) + "\n") if lines else ""
-
-    @classmethod
-    def clear(cls, env_dir: Path, pipeline_id: str) -> None:
-        """Remove any pending one-shot override env file for a pipeline."""
-        cls.path_for(env_dir, pipeline_id).unlink(missing_ok=True)
-
-    def write_to(self, env_dir: Path, pipeline_id: str) -> Path | None:
-        """Atomically write `override-<id>.env`, or clear if empty."""
-        text = self.to_systemd_env()
-        if not text:
-            self.clear(env_dir, pipeline_id)
-            return None
-
-        target = self.path_for(env_dir, pipeline_id)
-        _write_text_atomic(target, text)
-        return target
+def parse_env_json(raw: str | None) -> Mapping[str, str]:
+    """Parse optional JSON object `{KEY: VALUE}` from the WebUI Env textarea."""
+    if raw is None or not raw.strip():
+        return {}
+    try:
+        obj = cast(object, json.loads(raw))
+    except ValueError as exc:
+        raise ValueError(f"Invalid Env JSON: {exc}") from exc
+    if not isinstance(obj, dict):
+        raise TypeError('Env must be a JSON object, e.g. {"KEY": "VALUE"}')
+    env: dict[str, str] = {}
+    for k, v in obj.items():
+        if not isinstance(k, str) or not k or "=" in k or "\0" in k:
+            raise ValueError(f"Invalid environment variable name: {k!r}")
+        if not isinstance(v, str):
+            raise TypeError(
+                f"Env value for {k!r} must be a string, got {type(v).__name__}"
+            )
+        env[k] = v
+    return env
 
 
 def fetch_runs(cfg: WebConfig, pipeline_id: str) -> tuple[RunView, ...]:
@@ -312,7 +298,11 @@ def fetch_runs(cfg: WebConfig, pipeline_id: str) -> tuple[RunView, ...]:
     return tuple(RunView.from_json(item) for item in raw)
 
 
-def load_step_statuses(run_dir: Path) -> Mapping[str, str]:
+def load_step_statuses(
+    run_dir: Path,
+    *,
+    is_running: bool = True,
+) -> Mapping[str, str]:
     """Read step statuses from a run's `events.jsonl` (best-effort)."""
     events_path = run_dir / "events.jsonl"
     try:
@@ -339,6 +329,10 @@ def load_step_statuses(run_dir: Path) -> Mapping[str, str]:
                 step_to_status[ev["step"]] = "skipped"
             case _:
                 pass
+    if not is_running:
+        return {
+            k: ("failed" if v == "running" else v) for k, v in step_to_status.items()
+        }
     return step_to_status
 
 

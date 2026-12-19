@@ -3,8 +3,9 @@
 
 State root precedence:
 1. RUNDUCT_STATE environment variable (explicit override)
-2. root user (euid == 0): /var/lib/runduct
-3. non-root user: $XDG_STATE_HOME/runduct, defaulting to ~/.local/state/runduct
+2. STATE_DIRECTORY environment variable (systemd StateDirectory=; first ':'-separated path)
+3. root user (euid == 0): /var/lib/runduct
+4. non-root user: $XDG_STATE_HOME/runduct, defaulting to ~/.local/state/runduct
 
 Cache root precedence:
 1. RUNDUCT_CACHE environment variable (explicit override)
@@ -151,6 +152,11 @@ def resolve_state_root(state_root: Path | None = None) -> Path:
     if (raw := os.getenv("RUNDUCT_STATE")) is not None:
         if not (v := raw.strip()):
             raise ValueError("Environment variable RUNDUCT_STATE is set but empty")
+        return Path(v).expanduser().resolve()
+
+    if (raw := os.getenv("STATE_DIRECTORY")) is not None and (
+        v := raw.split(":", 1)[0].strip()
+    ):
         return Path(v).expanduser().resolve()
 
     if os.geteuid() == 0:

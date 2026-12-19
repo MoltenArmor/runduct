@@ -205,28 +205,42 @@ def _build_steps(
 
     # Pre-collect declared output ports to validate downstream input references.
     step_to_outputs = {
-        name: tuple(
-            _assert_port(name, "output", str(out))
-            for out in ((raw_steps.get(name) or {}).get("outputs") or ())
+        name: (
+            tuple(_assert_port(name, "output", str(out)) for out in raw_outputs)
+            if (sc := raw_steps.get(name)) is not None
+            and (raw_outputs := sc.get("outputs")) is not None
+            else ()
         )
         for name, _, _ in scanned
     }
     consumed_streams: set[PortRef] = set()
 
     def build_step(name: str, step_dir: Path, entry: Path) -> StepSpec:
-        sc = raw_steps.get(name) or {}
+        if (sc := raw_steps.get(name)) is None:
+            return StepSpec(
+                name=name,
+                root=step_dir,
+                entry=entry,
+                timeout=default_timeout,
+                retries=default_retries,
+            )
+
         outputs = step_to_outputs[name]
-        raw_inputs = sc.get("inputs") or {}
+        raw_inputs = sc.get("inputs")
 
         if kind is PipelineKind.SIMPLE and (outputs or raw_inputs):
             raise ValueError(
                 f"simple pipeline step {name!r} does not support inputs/outputs; use artifact@<name>"
             )
 
-        inputs: dict[str, PortRef] = {
-            _assert_port(name, "input", str(port)): PortRef.from_str(str(ref))
-            for port, ref in raw_inputs.items()
-        }
+        inputs: dict[str, PortRef] = (
+            {
+                _assert_port(name, "input", str(port)): PortRef.from_str(str(ref))
+                for port, ref in raw_inputs.items()
+            }
+            if raw_inputs is not None
+            else {}
+        )
         for port, ref in inputs.items():
             if ref.step not in known:
                 raise ValueError(
@@ -243,7 +257,11 @@ def _build_steps(
                     )
                 consumed_streams.add(ref)
 
-        explicit_needs = tuple(sc.get("needs") or ())
+        explicit_needs = (
+            tuple(raw_needs)
+            if (raw_needs := sc.get("needs")) is not None
+            else ()
+        )
         if kind is PipelineKind.STREAM and explicit_needs:
             raise ValueError(
                 f"stream pipeline step {name!r} does not support explicit needs; declare channels via inputs/outputs"

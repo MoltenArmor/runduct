@@ -6,11 +6,6 @@ ConditionPathIsDirectory=/pipelines/%i
 Type=oneshot
 User=runduct
 ExecStart=/opt/runduct/.venv/bin/runduct run /pipelines/%i
-Environment=RUNDUCT_STATE=%S/runduct/%i
-Environment=XDG_CACHE_HOME=%C/runduct/%i
-EnvironmentFile=-/run/runduct/envs/override-%i.env
-ExecStopPost=+-rm -f /run/runduct/envs/override-%i.env
-ReadWritePaths=-/run/runduct/envs
 
 # Direct /var/lib/runduct/%i persistence (compatible with nspawn Bind=/var/lib/runduct)
 StateDirectory=runduct/%i

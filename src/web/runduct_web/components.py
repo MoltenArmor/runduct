@@ -11,7 +11,6 @@ from ludic.catalog.buttons import (
     ButtonDanger,
     ButtonInfo,
     ButtonPrimary,
-    ButtonSecondary,
     ButtonSuccess,
     ButtonWarning,
 )
@@ -44,6 +43,7 @@ from runduct_web.models import (
     StepLogs,
     StepScript,
     StepView,
+    UnitSnapshot,
     UnitState,
 )
 
@@ -77,43 +77,60 @@ def _status_button_cls(status: str | None) -> type[Button]:
 
 
 class StatusBannerAttrs(Attrs):
-    state: UnitState
+    pipeline_id: str
+    active_units: tuple[UnitState, ...]
+    concurrency: NotRequired[int | None]
     description: NotRequired[str | None]
+    systemd_error: NotRequired[str | None]
 
 
 class StatusBanner(Component[NoChildren, StatusBannerAttrs]):
     @override
     def render(self) -> Message:
-        state = self.attrs["state"]
-        body = self.attrs.get("description") or state.unit
-        summary = f"{state.active} ({state.sub})"
-        if state.result is not None and state.result != "success":
-            summary = f"{summary} — result={state.result}"
-        match state.active:
-            case "active":
-                return MessageSuccess(Title(summary), body)
-            case "activating" | "reloading":
-                return MessageInfo(Title(summary), body)
-            case "deactivating":
-                return MessageWarning(Title(summary), body)
-            case "failed":
-                return MessageDanger(Title(summary), body)
-            case _:
-                return Message(Title(summary), body)
+        if (err := self.attrs.get("systemd_error")) is not None:
+            return MessageWarning(Title("systemd unavailable"), err)
+
+        active_units = self.attrs["active_units"]
+        body = self.attrs.get("description") or self.attrs["pipeline_id"]
+        if not active_units:
+            return Message(Title("idle"), body)
+
+        concurrency = self.attrs.get("concurrency")
+        count = (
+            f"{len(active_units)}/{concurrency}"
+            if concurrency is not None
+            else str(len(active_units))
+        )
+        summary = f"running ({count})"
+        if all(u.active == "deactivating" for u in active_units):
+            return MessageWarning(Title(summary), body)
+        if any(u.active in ("activating", "reloading") for u in active_units):
+            return MessageInfo(Title(summary), body)
+        return MessageSuccess(Title(summary), body)
 
 
 class UnitListAttrs(Attrs):
     pipelines: tuple[PipelineView, ...]
-    unit_to_state: Mapping[str, UnitState]
+    units: UnitSnapshot
     active_id: NotRequired[str | None]
     oob: NotRequired[bool]
+
+
+def _format_unit_badge(pipeline: PipelineView, units: UnitSnapshot) -> str:
+    if units.error is not None:
+        return "unknown"
+    if not (n := len(units.for_pipeline(pipeline.id))):
+        return "idle"
+    if pipeline.concurrency is not None:
+        return f"{n}/{pipeline.concurrency} running"
+    return f"{n} running"
 
 
 class UnitList(Component[NoChildren, UnitListAttrs]):
     @override
     def render(self) -> Box:
         pipelines = self.attrs["pipelines"]
-        unit_to_state = self.attrs["unit_to_state"]
+        units = self.attrs["units"]
         active_id = self.attrs.get("active_id")
         units_url = (
             f"/partials/units?{urlencode({'active': active_id})}"
@@ -122,7 +139,7 @@ class UnitList(Component[NoChildren, UnitListAttrs]):
         )
         items = tuple(
             NavItem(
-                f"{p.id} [{unit_to_state.get(p.unit, UnitState(p.unit)).active}]",
+                f"{p.id} [{_format_unit_badge(p, units)}]",
                 to=f"/pipelines/{_url_id(p.id)}",
                 active=(p.id == active_id),
             )
@@ -145,30 +162,32 @@ class UnitList(Component[NoChildren, UnitListAttrs]):
 
 class StatusPanelAttrs(Attrs):
     pipeline: PipelineView
-    state: UnitState
+    active_units: tuple[UnitState, ...]
+    has_running_run: bool
+    systemd_error: NotRequired[str | None]
     cur_run_id: NotRequired[str | None]
     action_error: NotRequired[str | None]
-    force_poll: NotRequired[bool]
 
 
 class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
     @override
     def render(self) -> Stack:
         pipeline = self.attrs["pipeline"]
-        state = self.attrs["state"]
+        active_units = self.attrs["active_units"]
         cur_run_id = self.attrs.get("cur_run_id")
         action_error = self.attrs.get("action_error")
+        pid = _url_id(pipeline.id)
 
         meta_items: list[tuple[str, str]] = [
             ("Kind", str(pipeline.kind)),
-            ("Unit", pipeline.unit),
-            ("Load", state.load),
             ("Root", str(pipeline.root)),
+            (
+                _format_conf_key("concurrency"),
+                str(pipeline.concurrency)
+                if pipeline.concurrency is not None
+                else "unlimited",
+            ),
         ]
-        if state.active_enter is not None:
-            meta_items.append(("Started", state.active_enter))
-        if state.exit_ts is not None:
-            meta_items.append(("Exited", state.exit_ts))
         if pipeline.kind is not PipelineKind.STREAM:
             meta_items.append(
                 (_format_conf_key("max_workers"), str(pipeline.max_workers))
@@ -186,10 +205,32 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
             meta_items.append((_format_conf_key("env"), ", ".join(pipeline.env)))
 
         children: list[AnyChildren] = [
-            StatusBanner(state=state, description=pipeline.description),
+            StatusBanner(
+                pipeline_id=pipeline.id,
+                active_units=active_units,
+                concurrency=pipeline.concurrency,
+                description=pipeline.description,
+                systemd_error=self.attrs.get("systemd_error"),
+            ),
         ]
         if action_error is not None:
             children.append(MessageDanger(Title("Action failed"), action_error))
+        if active_units:
+            unit_rows = tuple(
+                div(
+                    Paragraph(Code(u.unit), f" {u.active} ({u.sub})"),
+                    ButtonDanger(
+                        "Stop",
+                        classes=["small"],
+                        hx_post=f"/pipelines/{pid}/stop?{urlencode({'unit': u.unit})}",
+                        hx_target="#pipeline-status",
+                        hx_swap="outerHTML",
+                    ),
+                    classes=["cluster", "justify-space-between", "align-center", "small"],
+                )
+                for u in active_units
+            )
+            children.append(Box(Stack(*unit_rows, classes=["tiny"]), classes=["small"]))
         children.append(
             Box(
                 Pairs(*(x for k, v in meta_items for x in (Key(k), Value(v)))),
@@ -198,8 +239,7 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
         )
 
         panel = Stack(*children, id="pipeline-status", classes=["small"])
-        if state.is_busy or self.attrs.get("force_poll", False):
-            pid = _url_id(pipeline.id)
+        if active_units or self.attrs["has_running_run"]:
             panel.attrs["hx_get"] = (
                 f"/pipelines/{pid}/status?{urlencode({'run_id': cur_run_id})}"
                 if cur_run_id is not None
@@ -249,7 +289,11 @@ class PopoverDialog(Component[AnyChildren, PopoverDialogAttrs]):
 
     @override
     def render(self) -> dialog:
-        style: CSSProperties = {"margin": "auto", **self.attrs.get("style", {})}
+        style: CSSProperties = (
+            {"margin": "auto", **extra}
+            if (extra := self.attrs.get("style")) is not None
+            else {"margin": "auto"}
+        )
         return dialog(
             Stack(
                 header(
@@ -761,15 +805,13 @@ class JournalPollResult(Component[NoChildren, JournalPollResultAttrs]):
 
 class StatusUpdateAttrs(Attrs):
     pipeline: PipelineView
-    state: UnitState
+    units: UnitSnapshot
     runs: tuple[RunView, ...]
     selected_run_id: NotRequired[str | None]
     cur_run_id: NotRequired[str | None]
     step_to_status: Mapping[str, str]
     pipelines: tuple[PipelineView, ...]
-    unit_to_state: Mapping[str, UnitState]
     action_error: NotRequired[str | None]
-    force_poll: NotRequired[bool]
     wake_journal: NotRequired[bool]
     reset_step_logs: NotRequired[bool]
 
@@ -777,25 +819,30 @@ class StatusUpdateAttrs(Attrs):
 class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
     @override
     def render(self) -> Blank[AnyChildren]:
-        pipeline = self.attrs["pipeline"]
+        pipeline, units, runs = (
+            self.attrs["pipeline"],
+            self.attrs["units"],
+            self.attrs["runs"],
+        )
         items: list[AnyChildren] = [
             StatusPanel(
                 pipeline=pipeline,
-                state=self.attrs["state"],
+                active_units=units.for_pipeline(pipeline.id),
+                has_running_run=any(r.status == "running" for r in runs),
+                systemd_error=units.error,
                 cur_run_id=self.attrs.get("cur_run_id"),
                 action_error=self.attrs.get("action_error"),
-                force_poll=self.attrs.get("force_poll", False),
             ),
             TopologyPanel(
                 pipeline=pipeline,
-                runs=self.attrs["runs"],
+                runs=runs,
                 selected_run_id=self.attrs.get("selected_run_id"),
                 step_to_status=self.attrs["step_to_status"],
                 oob=True,
             ),
             UnitList(
                 pipelines=self.attrs["pipelines"],
-                unit_to_state=self.attrs["unit_to_state"],
+                units=units,
                 active_id=pipeline.id,
                 oob=True,
             ),
@@ -815,7 +862,7 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
 
 class PipelineDetailAttrs(Attrs):
     pipeline: PipelineView
-    state: UnitState
+    units: UnitSnapshot
     runs: tuple[RunView, ...]
     selected_run_id: NotRequired[str | None]
     cur_run_id: NotRequired[str | None]
@@ -827,8 +874,11 @@ class PipelineDetailAttrs(Attrs):
 class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
     @override
     def render(self) -> main:
-        pipeline = self.attrs["pipeline"]
-        state = self.attrs["state"]
+        pipeline, units, runs = (
+            self.attrs["pipeline"],
+            self.attrs["units"],
+            self.attrs["runs"],
+        )
         cur_run_id = self.attrs.get("cur_run_id")
         pid = _url_id(pipeline.id)
         controls = Cluster(
@@ -840,15 +890,8 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                 hx_swap="outerHTML",
             ),
             ButtonDanger(
-                "Stop",
+                "Stop All",
                 hx_post=f"/pipelines/{pid}/stop",
-                hx_target="#pipeline-status",
-                hx_swap="outerHTML",
-            ),
-            ButtonSecondary(
-                "Restart",
-                hx_post=f"/pipelines/{pid}/restart",
-                hx_include="#env_json",
                 hx_target="#pipeline-status",
                 hx_swap="outerHTML",
             ),
@@ -871,7 +914,9 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                 WithSidebar(
                     StatusPanel(
                         pipeline=pipeline,
-                        state=state,
+                        active_units=units.for_pipeline(pipeline.id),
+                        has_running_run=any(r.status == "running" for r in runs),
+                        systemd_error=units.error,
                         cur_run_id=cur_run_id,
                     ),
                     Sidebar(
@@ -883,7 +928,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                 ),
                 TopologyPanel(
                     pipeline=pipeline,
-                    runs=self.attrs["runs"],
+                    runs=runs,
                     selected_run_id=self.attrs.get("selected_run_id"),
                     step_to_status=self.attrs["step_to_status"],
                 ),

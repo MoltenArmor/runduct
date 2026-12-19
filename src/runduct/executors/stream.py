@@ -127,8 +127,10 @@ def run_stream(
                         layout.step_cache_dir(step.name).mkdir(
                             parents=True, exist_ok=True
                         )
-                        stdin_target: int = step_to_stdin.get(
-                            step.name, subprocess.DEVNULL
+                        stdin_target: int = (
+                            r_fd
+                            if (r_fd := step_to_stdin.get(step.name)) is not None
+                            else subprocess.DEVNULL
                         )
                         stdout_target: int | IO[bytes] = (
                             w_fd

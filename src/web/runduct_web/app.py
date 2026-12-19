@@ -4,7 +4,7 @@
 import argparse
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -29,17 +29,16 @@ from runduct_web.models import (
     PipelineView,
     RunView,
     StepView,
-    UnitAction,
-    UnitState,
+    UnitSnapshot,
     WebConfig,
 )
 from runduct_web.sources import (
     EnvDrafts,
-    OverrideEnv,
     Systemd,
     fetch_pipelines,
     fetch_runs,
     load_step_statuses,
+    parse_env_json,
     read_step_logs,
     read_step_script,
 )
@@ -81,31 +80,22 @@ class _WebViews:
         pipeline: PipelineView,
         *,
         cur_run_id: str | None = None,
-        force_poll: bool = False,
-    ) -> tuple[UnitState, tuple[RunView, ...], RunView | None, Mapping[str, str]]:
-        state = Systemd.fetch_state(pipeline.unit)
-        latest_active = state.is_busy or state.active == "unknown" or force_poll
-        runs = tuple(
-            replace(r, status="failed")
-            if r.status == "running" and not (i == 0 and latest_active)
-            else r
-            for i, r in enumerate(fetch_runs(self.cfg, pipeline.id))
+    ) -> tuple[tuple[RunView, ...], RunView | None, Mapping[str, str]]:
+        runs = fetch_runs(self.cfg, pipeline.id)
+        selected_run = (
+            next((r for r in runs if r.run_id == cur_run_id), None)
+            if cur_run_id is not None
+            else (runs[0] if runs else None)
         )
-        if cur_run_id is not None:
-            selected_run = next((r for r in runs if r.run_id == cur_run_id), None)
-        else:
-            selected_run = runs[0] if runs else None
         step_to_status = (
-            load_step_statuses(selected_run.run_dir) if selected_run else {}
+            load_step_statuses(
+                selected_run.run_dir,
+                is_running=(selected_run.status == "running"),
+            )
+            if selected_run is not None
+            else {}
         )
-        if step_to_status and not (
-            latest_active and selected_run is not None and selected_run == runs[0]
-        ):
-            step_to_status = {
-                k: ("failed" if v == "running" else v)
-                for k, v in step_to_status.items()
-            }
-        return state, runs, selected_run, step_to_status
+        return runs, selected_run, step_to_status
 
     def fetch_pipeline(
         self,
@@ -134,92 +124,89 @@ class _WebViews:
         *,
         cur_run_id: str | None = None,
         action_error: str | None = None,
-        force_poll: bool = False,
         wake_journal: bool = False,
         reset_step_logs: bool = False,
     ) -> StatusUpdate:
-        state, runs, selected_run, step_to_status = self.fetch_run_snapshot(
-            pipeline, cur_run_id=cur_run_id, force_poll=force_poll
+        runs, selected_run, step_to_status = self.fetch_run_snapshot(
+            pipeline, cur_run_id=cur_run_id
         )
-        unit_to_state = Systemd.fetch_states(tuple(p.unit for p in pipelines))
+        units = Systemd.fetch_units(pipelines)
         return StatusUpdate(
             pipeline=pipeline,
-            state=state,
+            units=units,
             runs=runs,
             selected_run_id=selected_run.run_id if selected_run is not None else None,
             cur_run_id=cur_run_id,
             step_to_status=step_to_status,
             pipelines=pipelines,
-            unit_to_state=unit_to_state,
             action_error=action_error,
-            force_poll=force_poll,
             wake_journal=wake_journal,
             reset_step_logs=reset_step_logs,
         )
 
-    def dispatch_unit_action(
+    def dispatch_start(
         self,
         pipelines: tuple[PipelineView, ...],
         pipeline: PipelineView,
-        action: UnitAction,
+        raw_env: str | None,
         *,
-        override: OverrideEnv | None = None,
+        step: str | None = None,
+        resume: str | None = None,
     ) -> StatusUpdate:
-        wrote_override = False
-        if override is not None:
-            try:
-                wrote_override = (
-                    override.write_to(self.cfg.env_dir, pipeline.id) is not None
-                )
-            except OSError as exc:
-                return self.build_status_update(
-                    pipelines, pipeline, action_error=str(exc)
-                )
-
-        error: str | None = None
         try:
-            Systemd.run_action(pipeline.unit, action)
+            if raw_env is not None:
+                self.drafts.write(pipeline.id, raw_env)
+            override_env = parse_env_json(raw_env)
+        except (OSError, ValueError, TypeError) as exc:
+            return self.build_status_update(pipelines, pipeline, action_error=str(exc))
+
+        try:
+            Systemd.start_run(
+                self.cfg,
+                pipeline,
+                step=step,
+                resume=resume,
+                override_env=override_env or None,
+            )
         except RuntimeError as exc:
-            error = str(exc)
-            if wrote_override:
-                OverrideEnv.clear(self.cfg.env_dir, pipeline.id)
+            return self.build_status_update(pipelines, pipeline, action_error=str(exc))
+
         return self.build_status_update(
             pipelines,
             pipeline,
-            action_error=error,
-            force_poll=(error is None),
-            wake_journal=(error is None),
-            reset_step_logs=(
-                error is None and action in (UnitAction.START, UnitAction.RESTART)
-            ),
+            wake_journal=True,
+            reset_step_logs=True,
         )
 
     def build_pipeline_detail(
         self,
         pipeline: PipelineView,
+        units: UnitSnapshot,
         *,
         cur_run_id: str | None = None,
         step_name: str | None = None,
     ) -> PipelineDetail:
-        state, runs, selected_run, step_to_status = self.fetch_run_snapshot(
+        runs, selected_run, step_to_status = self.fetch_run_snapshot(
             pipeline, cur_run_id=cur_run_id
         )
 
-        step_logs = None
-        if (
-            step_name is not None
-            and step_name in pipeline.step_map
-            and selected_run is not None
-        ):
-            step_logs = read_step_logs(
+        step_logs = (
+            read_step_logs(
                 selected_run.run_dir,
                 step_name,
                 step_to_status.get(step_name),
             )
+            if (
+                step_name is not None
+                and step_name in pipeline.step_map
+                and selected_run is not None
+            )
+            else None
+        )
 
         return PipelineDetail(
             pipeline=pipeline,
-            state=state,
+            units=units,
             runs=runs,
             selected_run_id=selected_run.run_id if selected_run is not None else None,
             cur_run_id=cur_run_id,
@@ -235,20 +222,16 @@ class _WebViews:
         *,
         cur_run_id: str | None = None,
         step_name: str | None = None,
-        unit_to_state: Mapping[str, UnitState] | None = None,
+        units: UnitSnapshot | None = None,
     ) -> Page:
+        snapshot = units if units is not None else Systemd.fetch_units(pipelines)
         detail = self.build_pipeline_detail(
-            pipeline, cur_run_id=cur_run_id, step_name=step_name
-        )
-        states = (
-            unit_to_state
-            if unit_to_state is not None
-            else Systemd.fetch_states(tuple(p.unit for p in pipelines))
+            pipeline, snapshot, cur_run_id=cur_run_id, step_name=step_name
         )
         return Page(
             UnitList(
                 pipelines=pipelines,
-                unit_to_state=states,
+                units=snapshot,
                 active_id=pipeline.id,
             ),
             detail,
@@ -267,31 +250,29 @@ def create_app(cfg: WebConfig) -> LudicApp:
             pipelines = fetch_pipelines(cfg)
         except (OSError, RuntimeError, ValueError, TypeError) as exc:
             return Page(
-                UnitList(pipelines=(), unit_to_state={}),
+                UnitList(pipelines=(), units=UnitSnapshot()),
                 EmptyMain(pipelines_dir=str(cfg.pipelines_dir), error=str(exc)),
                 title="runduct",
             )
 
-        unit_to_state = Systemd.fetch_states(tuple(p.unit for p in pipelines))
+        units = Systemd.fetch_units(pipelines)
         if not pipelines:
             return Page(
-                UnitList(pipelines=pipelines, unit_to_state=unit_to_state),
+                UnitList(pipelines=pipelines, units=units),
                 EmptyMain(pipelines_dir=str(cfg.pipelines_dir)),
                 title="runduct",
             )
 
-        return views.build_pipeline_page(
-            pipelines, pipelines[0], unit_to_state=unit_to_state
-        )
+        return views.build_pipeline_page(pipelines, pipelines[0], units=units)
 
     @app.get("/partials/units")
     def partial_units(request: Request) -> UnitList:
         active_id = _get_query_param(request, "active")
         pipelines = fetch_pipelines(cfg)
-        unit_to_state = Systemd.fetch_states(tuple(p.unit for p in pipelines))
+        units = Systemd.fetch_units(pipelines)
         return UnitList(
             pipelines=pipelines,
-            unit_to_state=unit_to_state,
+            units=units,
             active_id=active_id,
         )
 
@@ -304,11 +285,16 @@ def create_app(cfg: WebConfig) -> LudicApp:
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
 
-        cur_run_id = _get_query_param(request, "run_id")
-        step_name = _get_query_param(request, "step")
+        cur_run_id, step_name = (
+            _get_query_param(request, "run_id"),
+            _get_query_param(request, "step"),
+        )
         if _is_fragment_request(request):
             return views.build_pipeline_detail(
-                pipeline, cur_run_id=cur_run_id, step_name=step_name
+                pipeline,
+                Systemd.fetch_units((pipeline,)),
+                cur_run_id=cur_run_id,
+                step_name=step_name,
             )
         return views.build_pipeline_page(
             pipelines, pipeline, cur_run_id=cur_run_id, step_name=step_name
@@ -340,44 +326,49 @@ def create_app(cfg: WebConfig) -> LudicApp:
             views.drafts.write(pipeline.id, raw_env)
         return Response(status_code=204)
 
-    @app.post("/pipelines/{pipeline_id}/{action}")
-    async def pipeline_action(
+    @app.post("/pipelines/{pipeline_id}/start")
+    async def pipeline_start(
         request: Request,
         pipeline_id: str,
-        action: str,
     ) -> StatusUpdate | LudicResponse:
         pipelines, pipeline = views.fetch_pipeline(pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
-        try:
-            unit_action = UnitAction(action)
-        except ValueError:
-            return LudicResponse(
-                MessageDanger(Title("Invalid action"), f"Unsupported action: {action}"),
-                status_code=400,
+        return views.dispatch_start(pipelines, pipeline, await _read_env_json(request))
+
+    @app.post("/pipelines/{pipeline_id}/stop")
+    def pipeline_stop(
+        request: Request,
+        pipeline_id: str,
+    ) -> StatusUpdate | LudicResponse:
+        pipelines, pipeline = views.fetch_pipeline(pipeline_id)
+        if pipeline is None:
+            return _not_found(f"Unknown pipeline: {pipeline_id}")
+
+        if (unit := _get_query_param(request, "unit")) is not None:
+            if not pipeline.matches_unit(unit):
+                return LudicResponse(
+                    MessageDanger(
+                        Title("Invalid unit"),
+                        f"Unit {unit!r} does not belong to {pipeline.id}",
+                    ),
+                    status_code=400,
+                )
+            targets: tuple[str, ...] = (unit,)
+        else:
+            targets = tuple(
+                u.unit for u in Systemd.fetch_units((pipeline,)).for_pipeline(pipeline.id)
             )
 
-        if unit_action is UnitAction.STOP:
-            return views.dispatch_unit_action(pipelines, pipeline, unit_action)
-
-        raw_env = await _read_env_json(request)
         try:
-            if raw_env is not None:
-                views.drafts.write(pipeline.id, raw_env)
-            override = OverrideEnv.from_env_json(raw_env)
-        except (OSError, ValueError, TypeError) as exc:
+            Systemd.stop_units(targets)
+        except RuntimeError as exc:
             return views.build_status_update(pipelines, pipeline, action_error=str(exc))
-        if (
-            unit_action is UnitAction.START
-            and Systemd.fetch_state(pipeline.unit).is_busy
-        ):
-            return views.build_status_update(
-                pipelines,
-                pipeline,
-                action_error=f"Unit {pipeline.unit} is already running",
-            )
-        return views.dispatch_unit_action(
-            pipelines, pipeline, unit_action, override=override
+
+        return views.build_status_update(
+            pipelines,
+            pipeline,
+            wake_journal=bool(targets),
         )
 
     @app.post("/pipelines/{pipeline_id}/steps/{step}/run")
@@ -400,14 +391,6 @@ def create_app(cfg: WebConfig) -> LudicApp:
                 status_code=400,
             )
 
-        state = Systemd.fetch_state(pipeline.unit)
-        if state.is_busy:
-            return views.build_status_update(
-                pipelines,
-                pipeline,
-                action_error=f"Cannot run step {step!r} while {pipeline.unit} is {state.active}",
-            )
-
         resume = (
             _get_query_param(request, "run_id")
             if pipeline.kind is PipelineKind.ARTIFACT
@@ -424,16 +407,12 @@ def create_app(cfg: WebConfig) -> LudicApp:
                 action_error=f"Step {step!r} requires upstream inputs; select a previous run first",
             )
 
-        raw_env = await _read_env_json(request)
-        try:
-            if raw_env is not None:
-                views.drafts.write(pipeline.id, raw_env)
-            override = OverrideEnv.from_env_json(raw_env, step=step, resume=resume)
-        except (OSError, ValueError, TypeError) as exc:
-            return views.build_status_update(pipelines, pipeline, action_error=str(exc))
-
-        return views.dispatch_unit_action(
-            pipelines, pipeline, UnitAction.START, override=override
+        return views.dispatch_start(
+            pipelines,
+            pipeline,
+            await _read_env_json(request),
+            step=step,
+            resume=resume,
         )
 
     @app.get("/pipelines/{pipeline_id}/steps/{step}/logs")
@@ -451,7 +430,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         _, pipeline, _ = resolved
 
         cur_run_id = _get_query_param(request, "run_id")
-        _, _, selected_run, step_to_status = views.fetch_run_snapshot(
+        _, selected_run, step_to_status = views.fetch_run_snapshot(
             pipeline, cur_run_id=cur_run_id
         )
         if selected_run is None:
@@ -500,22 +479,22 @@ def create_app(cfg: WebConfig) -> LudicApp:
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
 
-        state = Systemd.fetch_state(pipeline.unit)
+        is_busy = bool(Systemd.fetch_units((pipeline,)).for_pipeline(pipeline.id))
         if _get_query_param(request, "poll") == "1":
             cursor = _get_query_param(request, "cursor")
-            batch = Systemd.fetch_journal(pipeline.unit, cursor=cursor)
+            batch = Systemd.fetch_journal(pipeline.journal_units, cursor=cursor)
             return JournalPollResult(
                 pipeline_id=pipeline.id,
                 batch=batch,
-                is_busy=state.is_busy,
+                is_busy=is_busy,
                 had_cursor=cursor is not None,
             )
 
-        batch = Systemd.fetch_journal(pipeline.unit)
+        batch = Systemd.fetch_journal(pipeline.journal_units)
         return JournalPanel(
             pipeline_id=pipeline.id,
             batch=batch,
-            is_busy=state.is_busy,
+            is_busy=is_busy,
         )
 
     return app
@@ -543,11 +522,6 @@ def main() -> None:
         "--state-base",
         default=os.getenv("RUNDUCT_STATE_BASE") or "/var/lib/runduct",
         help="Base directory of per-pipeline state dirs (default: /var/lib/runduct)",
-    )
-    parser.add_argument(
-        "--env-dir",
-        default=os.getenv("RUNDUCT_ENV_DIR") or "/run/runduct/envs",
-        help="Directory for one-shot systemd override env files (default: /run/runduct/envs)",
     )
     parser.add_argument(
         "--draft-dir",
@@ -579,7 +553,6 @@ def main() -> None:
         pipelines_dir=pipelines_dir,
         runduct_bin=args.runduct_bin,
         state_base=Path(args.state_base).expanduser().resolve(),
-        env_dir=Path(args.env_dir).expanduser().resolve(),
         draft_dir=Path(args.draft_dir).expanduser().resolve(),
     )
     uvicorn.run(create_app(cfg), host=args.host, port=args.port)

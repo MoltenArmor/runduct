@@ -89,13 +89,14 @@ def _find_descendants(spec: PipelineSpec, root_step: str) -> frozenset[str]:
             downstream[dep].append(s.name)
 
     visited: set[str] = set()
-    stack = [*downstream.get(root_step, ())]
+    stack = [*children] if (children := downstream.get(root_step)) is not None else []
     while stack:
         cur = stack.pop()
         if cur in visited:
             continue
         visited.add(cur)
-        stack.extend(downstream.get(cur, ()))
+        if (children := downstream.get(cur)) is not None:
+            stack.extend(children)
     return frozenset(visited)
 
 

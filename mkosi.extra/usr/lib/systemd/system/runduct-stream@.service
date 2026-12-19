@@ -4,14 +4,9 @@ After=network-online.target
 ConditionPathIsDirectory=/pipelines/%i
 
 [Service]
-Type=exec
+Type=notify
 User=runduct
 ExecStart=/opt/runduct/.venv/bin/runduct run /pipelines/%i
-Environment=RUNDUCT_STATE=%S/runduct/%i
-Environment=XDG_CACHE_HOME=%C/runduct/%i
-EnvironmentFile=-/run/runduct/envs/override-%i.env
-ExecStopPost=+-rm -f /run/runduct/envs/override-%i.env
-ReadWritePaths=-/run/runduct/envs
 Restart=on-failure
 RestartSec=5s
 

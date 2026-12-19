@@ -63,7 +63,7 @@ Topology rules:
 
 Steps do **not** inherit the full host environment. Variables are assembled in increasing precedence:
 
-1. **Minimal host baseline**: `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `TZ`, `TERM`, `XDG_*`, and systemd `*_DIRECTORY`.
+1. **Minimal host baseline**: `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `TZ`, `TERM`, `XDG_*`, and systemd `*_DIRECTORY` (when `XDG_CACHE_HOME` is unset and `CACHE_DIRECTORY` is set, `XDG_CACHE_HOME` defaults to `CACHE_DIRECTORY`).
 2. **`pipeline.yaml` `env`**: pipeline-level `env`, then step-level `env` (bare string forwards the host variable if set—its value is never written to `spec.json`; mapping sets a literal value).
 3. **Runtime overrides**: `RUNDUCT_OVERRIDE_ENV` (JSON object), then CLI `--env KEY=VALUE` (only keys—never values—are recorded in `events.jsonl`).
 4. **Built-in `RUNDUCT_*` variables** (always authoritative):
@@ -111,7 +111,7 @@ runduct runs <pipeline_dir | type@name> [--json]
 
 ## State & Cache
 
-State root precedence: `$RUNDUCT_STATE` > `/var/lib/runduct` (root) > `$XDG_STATE_HOME/runduct` (`~/.local/state/runduct`).
+State root precedence: `$RUNDUCT_STATE` > `$STATE_DIRECTORY` (systemd `StateDirectory=`) > `/var/lib/runduct` (root) > `$XDG_STATE_HOME/runduct` (`~/.local/state/runduct`).
 
 Cache root precedence: `$RUNDUCT_CACHE` > `$CACHE_DIRECTORY` (systemd `CacheDirectory=`) > `/var/cache/runduct` (root) > `$XDG_CACHE_HOME/runduct` (`~/.cache/runduct`).
 
@@ -137,18 +137,19 @@ Directory retention summary:
 
 ## Isolation (systemd)
 
-Templates in `systemd/` (`runduct@.service` for `simple`/`artifact`, `runduct-stream@.service` for `stream`) delegate sandboxing to systemd with a dedicated static system user (`User=runduct` via `systemd/userdb/`, `StateDirectory=runduct/%i`, `CacheDirectory=runduct/%i`, `ProtectHome=yes`, `ProtectSystem=strict`, `KillMode=mixed`):
+Templates in `systemd/` (`runduct@.service` with `Type=oneshot` for `simple`/`artifact`, `runduct-stream@.service` with `Type=notify` for `stream`) and the transient prefix drop-in (`systemd/runduct-run-.service.d/`) delegate sandboxing to systemd with a dedicated static system user (`User=runduct` via `systemd/userdb/`, `StateDirectory=runduct/%i`, `CacheDirectory=runduct/%i`, `ProtectHome=yes`, `ProtectSystem=strict`, `KillMode=mixed`):
 
 ```bash
 sudo cp -a systemd/userdb/. /etc/userdb/
 sudo systemctl enable --now systemd-userdbd.service
 sudo cp systemd/runduct@.service systemd/runduct-stream@.service /etc/systemd/system/
+sudo cp -a systemd/runduct-run-.service.d /etc/systemd/system/
 # Edit /<path-to>/runduct and /<path-to>/pipelines in the templates
 sudo systemctl daemon-reload
 sudo systemctl start runduct@artifact@gpu-train.service
 ```
 
-- Customize secrets or extra permissions per unit via `systemctl edit <unit>` (`EnvironmentFile=`, `LoadCredential=`, `ReadWritePaths=`, `PrivateNetwork=yes`).
+- Customize secrets or extra permissions per static unit via `systemctl edit <unit>` (`EnvironmentFile=`, `LoadCredential=`, `ReadWritePaths=`, `PrivateNetwork=yes`), or per transient pipeline via prefix drop-ins (`/etc/systemd/system/runduct-run-<kind>-<name>-.service.d/`).
 - Keep binaries, venvs, and pipeline directories world-readable/executable (`0755`/`0644`) and outside `/home` or `/root` (`ProtectHome=yes`, e.g. `UV_PYTHON_INSTALL_DIR=/opt/python`).
 - Auto-prune old runs (example keeping 3 previous runs) via drop-in:
   ```ini
@@ -164,17 +165,19 @@ sudo systemctl start runduct@artifact@gpu-train.service
 
 ## WebUI (optional)
 
-Standalone Ludic + HTMX WebUI in `src/web/` (`runduct-web`, requires Python `>= 3.14`), coupled strictly via CLI contracts (`runduct`, `systemctl`, `journalctl`):
+Standalone Ludic + HTMX WebUI in `src/web/` (`runduct-web`, requires Python `>= 3.14`), coupled strictly via CLI contracts (`runduct`, `systemd-run`, `systemctl`, `journalctl`):
 
 ```bash
 pip install -e ./src/web
 sudo cp systemd/runduct-web.service /etc/systemd/system/
+sudo cp -a systemd/runduct-run-.service.d /etc/systemd/system/
 # Edit /<path-to>/runduct-web, /<path-to>/runduct, /<path-to>/pipelines
 sudo systemctl daemon-reload && sudo systemctl enable --now runduct-web.service
 ```
 
 - Reads systemd-managed state (`RUNDUCT_STATE=/var/lib/runduct/<id>` via `CAP_DAC_READ_SEARCH`); CLI runs only appear if invoked with the same `RUNDUCT_STATE`.
-- The **Runtime Env** panel (persisted in `/run/runduct-web/` tmpfs across reloads and `runduct-web` restarts, cleared on reboot) and per-step **Run** pass one-shot `RUNDUCT_OVERRIDE_{STEP,RESUME,ENV}` through `/run/runduct/envs/override-<id>.env` (`0600` via `UMask=0077`, auto-removed by `ExecStopPost`).
+- Launches each run as an isolated transient unit (`runduct-run-<kind>-<name>-<nonce>.service`) via `systemd-run --system --collect --service-type=notify`, allowing concurrent runs up to `concurrency` while surfacing startup or concurrency-limit errors synchronously.
+- The **Runtime Env** panel (persisted in `/run/runduct-web/` tmpfs across reloads and `runduct-web` restarts, cleared on reboot) injects `RUNDUCT_OVERRIDE_ENV` via `--setenv`, and per-step **Run** passes `--step` / `--resume` directly to `runduct run`.
 
 ## Container (mkosi / nspawn)
 

@@ -1,12 +1,13 @@
 # pyright: standard
 """Immutable data models for runduct-web."""
 
+import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import NotRequired, Self, TypedDict
+from typing import ClassVar, NotRequired, Self, TypedDict
 
 
 class StepPayload(TypedDict):
@@ -28,6 +29,7 @@ class PipelinePayload(TypedDict):
     root: str
     config_path: str | None
     max_workers: int
+    concurrency: NotRequired[int | None]
     fail_fast: bool
     timeout: float | None
     retries: int
@@ -47,10 +49,8 @@ class RunPayload(TypedDict):
 
 class UnitListEntry(TypedDict):
     unit: str
-    load: str
     active: str
     sub: str
-    description: NotRequired[str | None]
 
 
 class JournalRecord(TypedDict):
@@ -76,16 +76,20 @@ def _format_env_items(raw: list[str | dict[str, str]]) -> tuple[str, ...]:
     return tuple(items)
 
 
+def _escape_unit_name(name: str) -> str:
+    """Keep systemd-safe ASCII (including '-' for prefix drop-ins) and hex-escape the rest."""
+    return "".join(
+        ch
+        if ch.isascii() and (ch.isalnum() or ch in ":_.-")
+        else "".join(f"\\x{b:02x}" for b in ch.encode("utf-8"))
+        for ch in name
+    )
+
+
 class PipelineKind(StrEnum):
     SIMPLE = "simple"
     ARTIFACT = "artifact"
     STREAM = "stream"
-
-
-class UnitAction(StrEnum):
-    START = "start"
-    STOP = "stop"
-    RESTART = "restart"
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,7 +97,6 @@ class WebConfig:
     pipelines_dir: Path
     runduct_bin: str = "runduct"
     state_base: Path = Path("/var/lib/runduct")
-    env_dir: Path = Path("/run/runduct/envs")
     draft_dir: Path = Path("/run/runduct-web")
 
 
@@ -133,6 +136,7 @@ class PipelineView:
     max_workers: int
     fail_fast: bool
     steps: tuple[StepView, ...]
+    concurrency: int | None = None
     description: str | None = None
     env: tuple[str, ...] = ()
     timeout: float | None = None
@@ -150,6 +154,7 @@ class PipelineView:
             root=Path(raw["root"]),
             config_path=Path(cfg_path) if cfg_path is not None else None,
             max_workers=raw["max_workers"],
+            concurrency=raw.get("concurrency"),
             fail_fast=raw["fail_fast"],
             env=_format_env_items(raw["env"]),
             timeout=float(timeout) if timeout is not None else None,
@@ -157,10 +162,37 @@ class PipelineView:
             steps=tuple(StepView.from_json(s) for s in raw["steps"]),
         )
 
+    _NONCE_BYTES: ClassVar[int] = 4
+
     @property
-    def unit(self) -> str:
+    def static_unit(self) -> str:
         prefix = "runduct-stream" if self.kind is PipelineKind.STREAM else "runduct"
         return f"{prefix}@{self.id}.service"
+
+    @property
+    def transient_prefix(self) -> str:
+        return f"runduct-run-{self.kind}-{_escape_unit_name(self.name)}-"
+
+    @property
+    def transient_glob(self) -> str:
+        return f"{self.transient_prefix}{'?' * (self._NONCE_BYTES * 2)}.service"
+
+    @property
+    def journal_units(self) -> tuple[str, ...]:
+        return (self.static_unit, self.transient_glob)
+
+    def generate_transient_unit(self) -> str:
+        return f"{self.transient_prefix}{secrets.token_hex(self._NONCE_BYTES)}.service"
+
+    def matches_unit(self, unit: str) -> bool:
+        if unit == self.static_unit:
+            return True
+        if not (unit.startswith(self.transient_prefix) and unit.endswith(".service")):
+            return False
+        nonce = unit.removeprefix(self.transient_prefix).removesuffix(".service")
+        return len(nonce) == self._NONCE_BYTES * 2 and all(
+            c in "0123456789abcdef" for c in nonce
+        )
 
     @property
     def step_map(self) -> Mapping[str, StepView]:
@@ -170,52 +202,33 @@ class PipelineView:
 @dataclass(frozen=True, slots=True)
 class UnitState:
     unit: str
-    load: str = "not-loaded"
     active: str = "inactive"
     sub: str = "dead"
-    result: str | None = None
-    active_enter: str | None = None
-    exit_ts: str | None = None
-    exit_status: str | None = None
-    description: str | None = None
-
-    @classmethod
-    def unknown(cls, unit: str, reason: str) -> Self:
-        return cls(unit=unit, active="unknown", sub=reason)
 
     @classmethod
     def from_list_entry(cls, raw: UnitListEntry) -> Self:
         return cls(
             unit=raw["unit"],
-            load=_strip_or_none(raw["load"]) or "not-loaded",
             active=_strip_or_none(raw["active"]) or "inactive",
             sub=_strip_or_none(raw["sub"]) or "dead",
-            description=_strip_or_none(raw.get("description")),
-        )
-
-    @classmethod
-    def from_show_output(cls, unit: str, stdout: str) -> Self:
-        props = {
-            k: v
-            for line in stdout.splitlines()
-            if "=" in line
-            for k, _, v in (line.partition("="),)
-        }
-        return cls(
-            unit=unit,
-            load=_strip_or_none(props.get("LoadState")) or "not-loaded",
-            active=_strip_or_none(props.get("ActiveState")) or "inactive",
-            sub=_strip_or_none(props.get("SubState")) or "dead",
-            result=_strip_or_none(props.get("Result")),
-            active_enter=_strip_or_none(props.get("ActiveEnterTimestamp")),
-            exit_ts=_strip_or_none(props.get("ExecMainExitTimestamp")),
-            exit_status=_strip_or_none(props.get("ExecMainStatus")),
-            description=_strip_or_none(props.get("Description")),
         )
 
     @property
     def is_busy(self) -> bool:
         return self.active in ("activating", "active", "deactivating", "reloading")
+
+
+@dataclass(frozen=True, slots=True)
+class UnitSnapshot:
+    pipeline_to_units: Mapping[str, tuple[UnitState, ...]] = field(default_factory=dict)
+    error: str | None = None
+
+    def for_pipeline(self, pipeline_id: str) -> tuple[UnitState, ...]:
+        return (
+            units
+            if (units := self.pipeline_to_units.get(pipeline_id)) is not None
+            else ()
+        )
 
 
 @dataclass(frozen=True, slots=True)

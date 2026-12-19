@@ -1,4 +1,4 @@
-# Oneshot systemd template for finite runduct pipelines (simple@* and artifact@*).
+# Systemd template for finite runduct pipelines (simple@* and artifact@*).
 #
 # Usage:
 #   cp -a systemd/userdb/. /etc/userdb/
@@ -24,11 +24,6 @@ ConditionPathIsDirectory=/<path-to>/pipelines/%i
 Type=oneshot
 User=runduct
 ExecStart=/<path-to>/runduct run /<path-to>/pipelines/%i
-Environment=RUNDUCT_STATE=%S/runduct/%i
-Environment=XDG_CACHE_HOME=%C/runduct/%i
-EnvironmentFile=-/run/runduct/envs/override-%i.env
-ExecStopPost=+-rm -f /run/runduct/envs/override-%i.env
-ReadWritePaths=-/run/runduct/envs
 
 # Isolated per-pipeline persistent state/cache (supports --resume & RUNDUCT_CACHE_DIR)
 StateDirectory=runduct/%i

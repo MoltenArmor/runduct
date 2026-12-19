@@ -5,6 +5,7 @@ import graphlib
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -18,6 +19,7 @@ from typing import IO, Self
 from runduct.models import (
     JSON,
     Event,
+    PipelineKind,
     PipelineSpec,
     RunResult,
     RunStatus,
@@ -65,7 +67,11 @@ def _format_human(event: Event, fields: Mapping[str, JSON]) -> str:
                 parts.append(f"resume={r}")
             return f"[{ts}] RUN   {fields['pipeline_id']} ({', '.join(parts)})"
         case Event.STEP_STARTED:
-            suffix = f" (attempt {a})" if (a := fields.get("attempt", 1)) != 1 else ""
+            suffix = (
+                f" (attempt {a})"
+                if (a := fields.get("attempt")) is not None and a != 1
+                else ""
+            )
             return f"[{ts}] START {fields['step']}{suffix}"
         case Event.STEP_RETRY:
             return (
@@ -219,6 +225,12 @@ def build_step_env(
     extra_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     env = {k: v for k in BASE_ENV_KEYS if (v := os.getenv(k)) is not None}
+    if (
+        "XDG_CACHE_HOME" not in env
+        and (raw_cache := env.get("CACHE_DIRECTORY")) is not None
+        and (cache_dir := raw_cache.split(":", 1)[0].strip())
+    ):
+        env["XDG_CACHE_HOME"] = cache_dir
     for item in (*spec.env, *step.env):
         match item:
             case str(key):
@@ -228,8 +240,8 @@ def build_step_env(
                 env[key] = val
     return {
         **env,
-        **(override_env or {}),
-        **(extra_env or {}),
+        **(override_env if override_env is not None else {}),
+        **(extra_env if extra_env is not None else {}),
         "RUNDUCT_PIPELINE": spec.id,
         "RUNDUCT_RUN_ID": layout.run_id,
         "RUNDUCT_STEP": step.name,
@@ -432,6 +444,18 @@ def schedule(
     )
 
 
+def _sd_notify(state: str) -> None:
+    """Send a systemd sd_notify datagram if NOTIFY_SOCKET is set (no-op otherwise)."""
+    if (addr := os.getenv("NOTIFY_SOCKET")) is None or not addr:
+        return
+    target = "\0" + addr[1:] if addr.startswith("@") else addr
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.sendto(state.encode("utf-8"), target)
+    except OSError:
+        pass
+
+
 def resolve_target_step(spec: PipelineSpec, step: str | None) -> StepSpec | None:
     if step is None:
         return None
@@ -467,6 +491,7 @@ def execute_run(
         if override_env:
             started_fields["env_keys"] = [*sorted(override_env)]
         sink.emit(Event.RUN_STARTED, **started_fields)
+        _sd_notify(f"READY=1\nSTATUS=run_id={layout.run_id}")
 
         try:
             steps = body(sink, ctrl)
@@ -475,10 +500,12 @@ def execute_run(
             steps = ()
 
         duration = time.monotonic() - t0
+        stopped_ok = not ctrl.is_stopped or (
+            spec.kind is PipelineKind.STREAM and len(steps) == len(spec.steps)
+        )
         status = (
             RunStatus.SUCCEEDED
-            if not ctrl.is_stopped
-            and all(r.status in OK_STATUSES for r in steps)
+            if stopped_ok and all(r.status in OK_STATUSES for r in steps)
             else RunStatus.FAILED
         )
         sink.emit(
