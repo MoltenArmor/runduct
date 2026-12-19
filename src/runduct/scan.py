@@ -33,6 +33,7 @@ class StepYamlConf(TypedDict, total=False):
 class PipelineYamlConf(TypedDict, total=False):
     description: str
     max_workers: int
+    concurrency: int | None
     fail_fast: bool
     timeout: int | float | None
     retries: int
@@ -122,6 +123,16 @@ def _parse_max_workers(raw: object) -> int:
         raise TypeError(f"max_workers must be an integer, got: {type(raw).__name__}")
     if raw < 1:
         raise ValueError(f"max_workers must be >= 1, got: {raw}")
+    return raw
+
+
+def _parse_concurrency(raw: object) -> int | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise TypeError(f"concurrency must be an integer, got: {type(raw).__name__}")
+    if raw < 1:
+        raise ValueError(f"concurrency must be >= 1, got: {raw}")
     return raw
 
 
@@ -312,6 +323,7 @@ def scan_pipeline(root: Path) -> PipelineSpec:
         description = raw_desc.strip() or None
 
     max_workers = _parse_max_workers(conf.get("max_workers"))
+    concurrency = _parse_concurrency(conf.get("concurrency"))
     fail_fast = _parse_fail_fast(conf.get("fail_fast"))
     default_timeout = _parse_timeout(conf.get("timeout"), f"pipeline {name!r}")
     default_retries = _parse_retries(conf.get("retries"), kind, f"pipeline {name!r}")
@@ -333,6 +345,7 @@ def scan_pipeline(root: Path) -> PipelineSpec:
         description=description,
         env=_parse_env(conf.get("env")),
         max_workers=max_workers,
+        concurrency=concurrency,
         fail_fast=fail_fast,
         timeout=default_timeout,
         retries=default_retries,

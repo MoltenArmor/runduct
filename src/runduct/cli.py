@@ -89,6 +89,7 @@ def _format_pipeline(spec: PipelineSpec) -> str:
             f"config   : {spec.config_path or '(none, lexicographical default)'}",
             (
                 f"workers  : {spec.max_workers}  fail_fast={spec.fail_fast}"
+                f"{f'  concurrency={spec.concurrency}' if spec.concurrency is not None else ''}"
                 f"{f'  timeout={spec.timeout}s' if spec.timeout is not None else ''}"
                 f"{f'  retries={spec.retries}' if spec.retries else ''}"
             ),

@@ -30,7 +30,8 @@ Optional `pipeline.yaml` (or `pipeline.yml`):
 
 ```yaml
 description: Example pipeline
-max_workers: 4           # simple/artifact (default: 4)
+max_workers: 4           # Max parallel steps within one run (simple/artifact, default: 4)
+concurrency: 2           # Optional max concurrent runs of this pipeline (default: null = unlimited; fail-fast when full)
 fail_fast: true          # default: true
 timeout: 120             # Pipeline default timeout in seconds (steps may override or set null)
 retries: 1               # Pipeline default retries (simple/artifact only; steps may override)
@@ -74,7 +75,7 @@ Steps do **not** inherit the full host environment. Variables are assembled in i
 | `RUNDUCT_STEP` | All | Current step directory name. |
 | `RUNDUCT_RUN_DIR` | All | Root directory of the current run (`<state_root>/runs/<id>/<run_id>`). |
 | `RUNDUCT_STEP_DIR` | All | Path to the step's definition directory (`<pipeline>/<step>`). Treat as **read-only**. |
-| `RUNDUCT_WORK_DIR` | All | Writable scratch directory and initial `cwd` (`<run_dir>/work/<step>`). **Recreated empty before every attempt**; deleted on exit for `simple`, and pruned on the next run for `artifact`/`stream`. |
+| `RUNDUCT_WORK_DIR` | All | Writable scratch directory and initial `cwd` (`<run_dir>/work/<step>`). Isolated per run and **recreated empty before every attempt**; deleted on exit for `simple`, and pruned for non-running prior runs when a new run starts (`artifact`/`stream`, plus crashed `simple` leftovers). |
 | `RUNDUCT_CACHE_DIR` | All | Persistent per-step cache (`<cache_root>/<id>/<step>`). **Survives retries and runs** and is never cleaned by `runduct` (use for downloaded models, build caches, etc.). |
 | `RUNDUCT_OUT_<PORT>` / `RUNDUCT_OUT` | `artifact` | Isolated output directory (`<run_dir>/artifacts/<step>/<port>`). Reset before each retry, then **persisted permanently under `<run_dir>/artifacts/`** (including the final step—it is separate from `work/` and reused via zero-copy symlinks on `--resume`). |
 | `RUNDUCT_IN_<PORT>` / `RUNDUCT_IN` | `artifact` | Upstream artifact directory bound to input `<port>`. Treat as **read-only** (`cp` rather than `mv` into `RUNDUCT_WORK_DIR` so `--resume` and `--step` can reuse upstream artifacts). |
@@ -115,12 +116,16 @@ State root precedence: `$RUNDUCT_STATE` > `/var/lib/runduct` (root) > `$XDG_STAT
 Cache root precedence: `$RUNDUCT_CACHE` > `$CACHE_DIRECTORY` (systemd `CacheDirectory=`) > `/var/cache/runduct` (root) > `$XDG_CACHE_HOME/runduct` (`~/.cache/runduct`).
 
 ```text
-<state_root>/runs/<type>@<name>/<run_id>/
-├── spec.json | events.jsonl
-├── logs/<step>.{stdout,stderr}
-├── work/<step>/                  # Ephemeral cwd (deleted on exit for simple; kept only for latest run on artifact/stream)
-├── artifacts/<step>/<output>/    # Persisted artifact outputs (never auto-deleted; symlinked on --resume)
-└── pipes/<step>.<output>         # stream FIFOs
+<state_root>/runs/<type>@<name>/
+├── .slots/slot-<n>.lock          # Kernel flock slots when `concurrency` is configured
+├── latest -> <run_id>            # Symlink to most recently started run
+└── <run_id>/
+    ├── .lock                     # Per-run kernel flock for liveness & safe concurrent cleanup
+    ├── spec.json | events.jsonl
+    ├── logs/<step>.{stdout,stderr}
+    ├── work/<step>/              # Per-run ephemeral cwd (deleted on exit for simple; pruned when no longer running on next run)
+    ├── artifacts/<step>/<output>/ # Persisted artifact outputs (never auto-deleted; symlinked on --resume)
+    └── pipes/<step>.<output>     # stream FIFOs
 
 <cache_root>/<type>@<name>/<step>/  # Persistent per-step cache (RUNDUCT_CACHE_DIR; never auto-deleted)
 ```

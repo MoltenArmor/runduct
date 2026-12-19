@@ -13,17 +13,23 @@ Cache root precedence:
 4. non-root user: $XDG_CACHE_HOME/runduct, defaulting to ~/.cache/runduct
 """
 
+import fcntl
 import json
 import os
 import secrets
 import shutil
 from collections.abc import Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TypedDict, cast
 
 from runduct.models import Event, PipelineSpec, RunStatus, RunSummary, StepStatus
+
+
+class ConcurrencyLimitError(RuntimeError):
+    """Raised when a pipeline has reached its configured max concurrent runs."""
 
 
 class _EventRecord(TypedDict):
@@ -74,14 +80,21 @@ class RunLayout:
         return self.cache_dir / step
 
     def clean_prior_work(self) -> None:
-        """Remove `work/` from older runs of the same pipeline, keeping only the current run."""
+        """Remove `work/` from finished or crashed prior runs, skipping live concurrent runs."""
         for d in _iter_run_dirs(self.run_dir.parent):
-            if d != self.run_dir:
-                remove_dir(d / "work")
+            if d == self.run_dir:
+                continue
+            work = d / "work"
+            if (work.is_symlink() or work.exists()) and not is_run_alive(d):
+                remove_dir(work)
 
 
 def _iter_run_dirs(runs_dir: Path) -> Iterator[Path]:
-    return (p for p in runs_dir.iterdir() if not p.is_symlink() and p.is_dir())
+    return (
+        p
+        for p in runs_dir.iterdir()
+        if not p.name.startswith(".") and not p.is_symlink() and p.is_dir()
+    )
 
 
 def _update_latest(runs_dir: Path, run_id: str) -> None:
@@ -94,18 +107,41 @@ def _update_latest(runs_dir: Path, run_id: str) -> None:
         raise
 
 
+def _ignore_missing(_fn: object, _path: object, exc: BaseException) -> None:
+    if not isinstance(exc, FileNotFoundError):
+        raise exc
+
+
 def remove_dir(path: Path) -> None:
-    """Remove any existing directory or symlink at `path` (idempotent)."""
-    if path.is_symlink():
-        path.unlink()
-    elif path.exists():
-        shutil.rmtree(path)
+    """Remove any existing directory or symlink at `path` (idempotent, concurrency-safe)."""
+    try:
+        if path.is_symlink():
+            path.unlink(missing_ok=True)
+        elif path.exists():
+            shutil.rmtree(path, onexc=_ignore_missing)
+    except FileNotFoundError:
+        pass
 
 
 def reset_dir(path: Path) -> None:
     """Remove any existing entry at `path` and recreate an empty directory."""
     remove_dir(path)
     path.mkdir(parents=True, exist_ok=True)
+
+
+def is_run_alive(run_dir: Path) -> bool:
+    """Return True iff the run's exclusive liveness lock is currently held."""
+    try:
+        fd = os.open(run_dir / ".lock", os.O_RDONLY | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
 
 
 def resolve_state_root(state_root: Path | None = None) -> Path:
@@ -149,40 +185,109 @@ def resolve_cache_root(cache_root: Path | None = None) -> Path:
     return Path.home() / ".cache" / "runduct"
 
 
-def setup_run(
+@contextmanager
+def _acquire_slot(
+    runs_dir: Path,
+    pipeline_id: str,
+    limit: int | None,
+) -> Iterator[None]:
+    """Acquire an exclusive non-blocking slot lock in `<runs_dir>/.slots/` (fail-fast)."""
+    if limit is None:
+        yield
+    else:
+        slots_dir = runs_dir / ".slots"
+        slots_dir.mkdir(parents=True, exist_ok=True)
+
+        held: int | None = None
+        for idx in range(limit):
+            fd = os.open(
+                slots_dir / f"slot-{idx}.lock",
+                os.O_CREAT | os.O_RDWR | os.O_CLOEXEC,
+                0o644,
+            )
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(fd)
+                continue
+            except BaseException:
+                os.close(fd)
+                raise
+            held = fd
+            break
+
+        if held is None:
+            raise ConcurrencyLimitError(
+                f"Pipeline {pipeline_id!r} reached concurrency limit ({limit})"
+            )
+
+        try:
+            yield
+        finally:
+            os.close(held)
+
+
+@contextmanager
+def open_run(
     spec: PipelineSpec,
     state_root: Path | None = None,
     cache_root: Path | None = None,
-) -> RunLayout:
-    run_id = f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
+) -> Iterator[RunLayout]:
+    """Acquire concurrency slot (fail-fast), publish a locked run dir, and release locks on exit."""
     resolved_state = resolve_state_root(state_root)
-    run_dir = resolved_state / "runs" / spec.id / run_id
-    (logs_dir := run_dir / "logs").mkdir(parents=True, exist_ok=False)
+    runs_dir = resolved_state / "runs" / spec.id
 
-    cache = (
-        resolved_state / "cache"
-        if cache_root is None
-        and state_root is not None
-        and os.getenv("RUNDUCT_CACHE") is None
-        else resolve_cache_root(cache_root)
-    )
+    with ExitStack() as stack:
+        stack.enter_context(_acquire_slot(runs_dir, spec.id, spec.concurrency))
 
-    layout = RunLayout(
-        run_id=run_id,
-        run_dir=run_dir,
-        spec_path=run_dir / "spec.json",
-        events_path=run_dir / "events.jsonl",
-        logs_dir=logs_dir,
-        cache_dir=cache / spec.id,
-    )
-    layout.spec_path.write_text(
-        json.dumps(spec.to_json(), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        run_id = (
+            f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
+        )
+        tmp_dir = runs_dir / f".{run_id}.tmp"
+        run_dir = runs_dir / run_id
 
-    _update_latest(run_dir.parent, run_id)
+        cache = (
+            resolved_state / "cache"
+            if cache_root is None
+            and state_root is not None
+            and os.getenv("RUNDUCT_CACHE") is None
+            else resolve_cache_root(cache_root)
+        )
 
-    return layout
+        lock_fd: int | None = None
+        try:
+            tmp_dir.mkdir(exist_ok=False)
+            lock_fd = os.open(
+                tmp_dir / ".lock",
+                os.O_CREAT | os.O_RDWR | os.O_CLOEXEC,
+                0o644,
+            )
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            (tmp_dir / "logs").mkdir()
+            (tmp_dir / "spec.json").write_text(
+                json.dumps(spec.to_json(), ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            tmp_dir.rename(run_dir)
+        except BaseException:
+            if lock_fd is not None:
+                os.close(lock_fd)
+            remove_dir(tmp_dir)
+            raise
+
+        stack.callback(os.close, lock_fd)
+        _update_latest(runs_dir, run_id)
+
+        yield RunLayout(
+            run_id=run_id,
+            run_dir=run_dir,
+            spec_path=run_dir / "spec.json",
+            events_path=run_dir / "events.jsonl",
+            logs_dir=run_dir / "logs",
+            cache_dir=cache / spec.id,
+        )
 
 
 def resolve_run(
@@ -191,7 +296,7 @@ def resolve_run(
     state_root: Path | None = None,
 ) -> Path:
     runs_dir = resolve_state_root(state_root) / "runs" / pipeline_id
-    if (target := runs_dir / run_id).is_dir():
+    if not run_id.startswith(".") and (target := runs_dir / run_id).is_dir():
         if (resolved := target.resolve()).parent == runs_dir.resolve():
             return resolved
         raise ValueError(f"Invalid run_id {run_id!r} for pipeline {pipeline_id!r}")
@@ -203,7 +308,7 @@ def resolve_run(
             return latest
         raise FileNotFoundError(f"No previous runs found to resume for {pipeline_id}")
 
-    raise FileNotFoundError(f"Previous run directory not found: {target}")
+    raise FileNotFoundError(f"Previous run directory not found: {runs_dir / run_id}")
 
 
 def load_step_statuses(run_dir: Path) -> Mapping[str, StepStatus]:
@@ -214,7 +319,10 @@ def load_step_statuses(run_dir: Path) -> Mapping[str, StepStatus]:
     for line in events_path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
-        ev = cast(_EventRecord, cast(object, json.loads(line)))
+        try:
+            ev = cast(_EventRecord, cast(object, json.loads(line)))
+        except ValueError:
+            continue
         match ev["event"]:
             case Event.STEP_FINISHED:
                 step_to_status[ev["step"]] = StepStatus(ev["status"])
@@ -228,7 +336,10 @@ def load_step_statuses(run_dir: Path) -> Mapping[str, StepStatus]:
 
 
 def _load_summary(pipeline_id: str, run_dir: Path) -> RunSummary:
-    status = RunStatus.RUNNING
+    # Probe liveness before reading events.jsonl so a run that flushes
+    # RUN_FINISHED and then releases `.lock` can never be misread as crashed.
+    alive = is_run_alive(run_dir)
+    status: RunStatus | None = None
     started_at: str | None = None
     finished_at: str | None = None
     duration: float | None = None
@@ -237,7 +348,10 @@ def _load_summary(pipeline_id: str, run_dir: Path) -> RunSummary:
         for line in events_path.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
-            ev = cast(_EventRecord, cast(object, json.loads(line)))
+            try:
+                ev = cast(_EventRecord, cast(object, json.loads(line)))
+            except ValueError:
+                continue
             match ev["event"]:
                 case Event.RUN_STARTED:
                     started_at = ev["ts"]
@@ -247,6 +361,9 @@ def _load_summary(pipeline_id: str, run_dir: Path) -> RunSummary:
                     duration = float(ev["duration"])
                 case _:
                     pass
+
+    if status is None:
+        status = RunStatus.RUNNING if alive else RunStatus.FAILED
 
     return RunSummary(
         run_id=run_dir.name,

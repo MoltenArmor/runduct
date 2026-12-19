@@ -27,6 +27,7 @@ from runduct.models import (
 from runduct.runtime import (
     OK_STATUSES,
     EventSink,
+    RunCtrl,
     execute_run,
     resolve_target_step,
     run_step,
@@ -35,9 +36,9 @@ from runduct.runtime import (
 from runduct.state import (
     RunLayout,
     load_step_statuses,
+    open_run,
     reset_dir,
     resolve_run,
-    setup_run,
 )
 
 
@@ -172,57 +173,58 @@ def run_artifact(
                 f"missing upstream artifacts ({', '.join(missing)})"
             )
 
-    layout = setup_run(spec, state_root=state_root, cache_root=cache_root)
-    layout.clean_prior_work()
-    layout.artifacts_dir.mkdir(parents=True, exist_ok=True)
+    with open_run(spec, state_root=state_root, cache_root=cache_root) as layout:
+        layout.clean_prior_work()
+        layout.artifacts_dir.mkdir(parents=True, exist_ok=True)
 
-    def body(sink: EventSink) -> tuple[StepResult, ...]:
-        def execute(s: StepSpec) -> StepResult:
-            out_dirs = tuple(layout.artifact_dir(s.name, out) for out in s.outputs)
+        def body(sink: EventSink, ctrl: RunCtrl) -> tuple[StepResult, ...]:
+            def execute(s: StepSpec) -> StepResult:
+                out_dirs = tuple(layout.artifact_dir(s.name, out) for out in s.outputs)
 
-            def reset_outputs(_: int) -> None:
-                for d in out_dirs:
-                    reset_dir(d)
+                def reset_outputs(_: int) -> None:
+                    for d in out_dirs:
+                        reset_dir(d)
 
-            return run_step(
-                s,
-                spec,
-                layout,
-                sink,
-                override_env=override_env,
-                extra_env=_build_artifact_env(s, layout),
-                before_attempt=reset_outputs,
-            )
+                return run_step(
+                    s,
+                    spec,
+                    layout,
+                    sink,
+                    ctrl=ctrl,
+                    override_env=override_env,
+                    extra_env=_build_artifact_env(s, layout),
+                    before_attempt=reset_outputs,
+                )
 
-        if target is not None:
-            preserved = (
-                (reusable | {ref.step for ref in target.inputs.values()})
-                - ({target.name} | _find_descendants(spec, target.name))
-                if prev_run_dir is not None
-                else frozenset()
-            )
-            return (
-                *(
-                    _link_cached_step(s, prev_run_dir, layout, sink)
-                    for s in spec.steps
-                    if prev_run_dir is not None and s.name in preserved
-                ),
-                execute(target),
-            )
+            if target is not None:
+                preserved = (
+                    (reusable | {ref.step for ref in target.inputs.values()})
+                    - ({target.name} | _find_descendants(spec, target.name))
+                    if prev_run_dir is not None
+                    else frozenset()
+                )
+                return (
+                    *(
+                        _link_cached_step(s, prev_run_dir, layout, sink)
+                        for s in spec.steps
+                        if prev_run_dir is not None and s.name in preserved
+                    ),
+                    execute(target),
+                )
 
-        def run(s: StepSpec) -> StepResult:
-            if prev_run_dir is not None and s.name in reusable:
-                return _link_cached_step(s, prev_run_dir, layout, sink)
-            return execute(s)
+            def run(s: StepSpec) -> StepResult:
+                if prev_run_dir is not None and s.name in reusable:
+                    return _link_cached_step(s, prev_run_dir, layout, sink)
+                return execute(s)
 
-        return schedule(spec, run, layout, sink)
+            return schedule(spec, run, layout, sink, ctrl=ctrl)
 
-    return execute_run(
-        spec,
-        layout,
-        body,
-        json_stream=json_stream,
-        step=step,
-        resume_from=prev_run_dir.name if prev_run_dir is not None else None,
-        override_env=override_env,
-    )
+        return execute_run(
+            spec,
+            layout,
+            body,
+            json_stream=json_stream,
+            step=step,
+            resume_from=prev_run_dir.name if prev_run_dir is not None else None,
+            override_env=override_env,
+        )

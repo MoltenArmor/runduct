@@ -12,12 +12,13 @@ from pathlib import Path
 from runduct.models import PipelineKind, PipelineSpec, RunResult, StepResult
 from runduct.runtime import (
     EventSink,
+    RunCtrl,
     execute_run,
     resolve_target_step,
     run_step,
     schedule,
 )
-from runduct.state import remove_dir, setup_run
+from runduct.state import open_run, remove_dir
 
 
 def run_simple(
@@ -33,26 +34,40 @@ def run_simple(
         raise ValueError(f"run_simple requires a simple pipeline, got: {spec.kind}")
 
     target = resolve_target_step(spec, step)
-    layout = setup_run(spec, state_root=state_root, cache_root=cache_root)
 
-    def body(sink: EventSink) -> tuple[StepResult, ...]:
-        if target is not None:
-            return (run_step(target, spec, layout, sink, override_env=override_env),)
-        return schedule(
-            spec,
-            lambda s: run_step(s, spec, layout, sink, override_env=override_env),
-            layout,
-            sink,
-        )
+    with open_run(spec, state_root=state_root, cache_root=cache_root) as layout:
+        layout.clean_prior_work()
 
-    try:
-        return execute_run(
-            spec,
-            layout,
-            body,
-            json_stream=json_stream,
-            step=step,
-            override_env=override_env,
-        )
-    finally:
-        remove_dir(layout.work_dir)
+        def body(sink: EventSink, ctrl: RunCtrl) -> tuple[StepResult, ...]:
+            if target is not None:
+                return (
+                    run_step(
+                        target,
+                        spec,
+                        layout,
+                        sink,
+                        ctrl=ctrl,
+                        override_env=override_env,
+                    ),
+                )
+            return schedule(
+                spec,
+                lambda s: run_step(
+                    s, spec, layout, sink, ctrl=ctrl, override_env=override_env
+                ),
+                layout,
+                sink,
+                ctrl=ctrl,
+            )
+
+        try:
+            return execute_run(
+                spec,
+                layout,
+                body,
+                json_stream=json_stream,
+                step=step,
+                override_env=override_env,
+            )
+        finally:
+            remove_dir(layout.work_dir)

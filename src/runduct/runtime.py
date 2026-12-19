@@ -158,7 +158,7 @@ def killpg_many(
             proc.wait()
 
 
-class _RunCtrl:
+class RunCtrl:
     """Thread-safe coordinator for graceful stop and live step subprocesses."""
 
     def __init__(self) -> None:
@@ -169,9 +169,6 @@ class _RunCtrl:
     @property
     def is_stopped(self) -> bool:
         return self._stopped.is_set()
-
-    def reset(self) -> None:
-        self._stopped.clear()
 
     def mark_stopped(self) -> None:
         self._stopped.set()
@@ -193,11 +190,8 @@ class _RunCtrl:
                 self._procs.discard(proc)
 
 
-_RUN_CTRL = _RunCtrl()
-
-
 @contextmanager
-def _trap_sigterm() -> Generator[None, None, None]:
+def _trap_sigterm(ctrl: RunCtrl) -> Generator[None, None, None]:
     """Translate SIGTERM into KeyboardInterrupt on the main thread (one-shot)."""
     if threading.current_thread() is not threading.main_thread():
         yield
@@ -205,7 +199,7 @@ def _trap_sigterm() -> Generator[None, None, None]:
         prev = signal.getsignal(signal.SIGTERM)
 
         def on_sigterm(_signum: int, _frame: object) -> None:
-            _RUN_CTRL.mark_stopped()
+            ctrl.mark_stopped()
             signal.signal(signal.SIGTERM, prev)
             raise KeyboardInterrupt
 
@@ -295,6 +289,7 @@ def run_step(
     layout: RunLayout,
     sink: EventSink,
     *,
+    ctrl: RunCtrl,
     override_env: Mapping[str, str] | None = None,
     extra_env: Mapping[str, str] | None = None,
     before_attempt: Callable[[int], None] | None = None,
@@ -314,7 +309,7 @@ def run_step(
     attempts = 0
 
     for attempt in range(1, step.retries + 2):
-        if _RUN_CTRL.is_stopped:
+        if ctrl.is_stopped:
             break
         attempts = attempt
         reset_dir(work_dir)
@@ -333,16 +328,16 @@ def run_step(
                 stderr=err_fp,
                 start_new_session=True,
             )
-            with _RUN_CTRL.track(proc):
+            with ctrl.track(proc):
                 try:
-                    if _RUN_CTRL.is_stopped:
+                    if ctrl.is_stopped:
                         raise KeyboardInterrupt
                     status, rc = wait_proc(proc, step.timeout)
                 except KeyboardInterrupt:
-                    _RUN_CTRL.stop()
+                    ctrl.stop()
                     status, rc = StepStatus.FAILED, proc.returncode
 
-        if status is StepStatus.SUCCEEDED or _RUN_CTRL.is_stopped:
+        if status is StepStatus.SUCCEEDED or ctrl.is_stopped:
             break
 
         if attempt <= step.retries:
@@ -367,6 +362,8 @@ def schedule(
     fn: Callable[[StepSpec], StepResult],
     layout: RunLayout,
     sink: EventSink,
+    *,
+    ctrl: RunCtrl,
 ) -> tuple[StepResult, ...]:
     """Generic concurrent DAG scheduler shared by simple and artifact executors."""
     step_map = spec.step_map
@@ -424,7 +421,7 @@ def schedule(
                     sorter.done(name)
 
         except KeyboardInterrupt:
-            _RUN_CTRL.stop()
+            ctrl.stop()
             for f, name in future_to_step.items():
                 step_to_result[name] = f.result()
         finally:
@@ -446,7 +443,7 @@ def resolve_target_step(spec: PipelineSpec, step: str | None) -> StepSpec | None
 def execute_run(
     spec: PipelineSpec,
     layout: RunLayout,
-    body: Callable[[EventSink], tuple[StepResult, ...]],
+    body: Callable[[EventSink, RunCtrl], tuple[StepResult, ...]],
     *,
     json_stream: bool = False,
     step: str | None = None,
@@ -455,9 +452,9 @@ def execute_run(
 ) -> RunResult:
     """Shared run lifecycle: emit RUN_STARTED, invoke executor body, emit RUN_FINISHED."""
     t0 = time.monotonic()
-    _RUN_CTRL.reset()
+    ctrl = RunCtrl()
 
-    with _trap_sigterm(), EventSink(layout, json_stream=json_stream) as sink:
+    with _trap_sigterm(ctrl), EventSink(layout, json_stream=json_stream) as sink:
         started_fields: dict[str, JSON] = {
             "pipeline_id": spec.id,
             "kind": str(spec.kind),
@@ -472,15 +469,15 @@ def execute_run(
         sink.emit(Event.RUN_STARTED, **started_fields)
 
         try:
-            steps = body(sink)
+            steps = body(sink, ctrl)
         except KeyboardInterrupt:
-            _RUN_CTRL.stop()
+            ctrl.stop()
             steps = ()
 
         duration = time.monotonic() - t0
         status = (
             RunStatus.SUCCEEDED
-            if not _RUN_CTRL.is_stopped
+            if not ctrl.is_stopped
             and all(r.status in OK_STATUSES for r in steps)
             else RunStatus.FAILED
         )
