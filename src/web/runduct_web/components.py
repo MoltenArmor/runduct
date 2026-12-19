@@ -227,7 +227,7 @@ class EnvPanel(Component[NoChildren, EnvPanelAttrs]):
                 *((env_json,) if env_json else ()),
                 label="Runtime Env",
                 name="env_json",
-                rows=14,
+                rows=24,
                 cols=36,
                 placeholder='{"KEY": "VALUE"}',
                 hx_post=f"/pipelines/{pid}/env",
@@ -625,7 +625,9 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
             children.append(MessageWarning(Title("Read error"), step_logs.error))
         if step_logs.stdout_truncated or step_logs.stderr_truncated:
             children.append(
-                MessageInfo("Showing trailing output only (log exceeded preview limit).")
+                MessageInfo(
+                    "Showing trailing output only (log exceeded preview limit)."
+                )
             )
         children.extend(
             (
@@ -658,9 +660,7 @@ class JournalPoller(Component[NoChildren, JournalPollerAttrs]):
             pid = _url_id(self.attrs["pipeline_id"])
             cursor = self.attrs.get("cursor")
             params = (
-                {"poll": "1", "cursor": cursor}
-                if cursor is not None
-                else {"poll": "1"}
+                {"poll": "1", "cursor": cursor} if cursor is not None else {"poll": "1"}
             )
             el.attrs["hx_get"] = f"/pipelines/{pid}/logs?{urlencode(params)}"
             el.attrs["hx_trigger"] = "every 2s"
@@ -713,7 +713,9 @@ class JournalPanel(Component[NoChildren, JournalPanelAttrs]):
             )
         ]
         if batch.error is not None:
-            children.append(MessageWarning(Title("journalctl unavailable"), batch.error))
+            children.append(
+                MessageWarning(Title("journalctl unavailable"), batch.error)
+            )
         content = batch.format() if batch.entries else "(no journal entries)"
         children.append(
             CodeBlock(content, id="journal-lines", remove_whitespaces=False)
