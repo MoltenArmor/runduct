@@ -151,10 +151,10 @@ sudo systemctl start runduct@artifact@gpu-train.service
 
 - Customize secrets or extra permissions per static unit via `systemctl edit <unit>` (`EnvironmentFile=`, `LoadCredential=`, `ReadWritePaths=`, `PrivateNetwork=yes`), or per transient pipeline via prefix drop-ins (`/etc/systemd/system/runduct-run-<kind>-<name>-.service.d/`).
 - Keep binaries, venvs, and pipeline directories world-readable/executable (`0755`/`0644`) and outside `/home` or `/root` (`ProtectHome=yes`, e.g. `UV_PYTHON_INSTALL_DIR=/opt/python`).
-- Auto-prune old runs (example keeping 3 previous runs) via drop-in:
+- Auto-prune old runs (example keeping 3 previous runs, skipping live concurrent runs via `.lock`) via drop-in:
   ```ini
   [Service]
-  ExecStartPre=-|ls -1t "%S/runduct/%i/runs/%i" | grep -xvF "latest" | tail -n +4 | xargs -r -I {} rm -rf -- "%S/runduct/%i/runs/%i/{}"
+  ExecStartPre=-|ls -1t "%S/runduct/%i/runs/%i" | grep -xvF "latest" | tail -n +4 | xargs -r -I {} flock -n "%S/runduct/%i/runs/%i/{}/.lock" rm -rf -- "%S/runduct/%i/runs/%i/{}"
   ```
   (On systemd `< 258`, replace leading `|` with `/bin/sh -c '...'`.)
 - Clear a pipeline's cache manually (refused while the unit is active):
