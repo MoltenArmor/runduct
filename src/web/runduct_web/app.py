@@ -444,7 +444,10 @@ def create_app(cfg: WebConfig) -> LudicApp:
         step: str,
     ) -> StepLogsPanel | LudicResponse:
         if _get_query_param(request, "closed") == "1":
-            return StepLogsPanel(pipeline_id=pipeline_id)
+            return StepLogsPanel(
+                pipeline_id=pipeline_id,
+                run_id=_get_query_param(request, "run_id"),
+            )
 
         resolved = views.resolve_step(pipeline_id, step)
         if isinstance(resolved, LudicResponse):
@@ -457,12 +460,16 @@ def create_app(cfg: WebConfig) -> LudicApp:
         )
         if selected_run is None:
             if run_id is not None:
-                msg = f"Run {run_id!r} not found for {pipeline.id}."
-            elif runs:
-                msg = "Select a run above to inspect step logs."
-            else:
-                msg = f"No recorded runs yet for {pipeline.id}."
-            return StepLogsPanel(pipeline_id=pipeline.id, message=msg)
+                return StepLogsPanel(
+                    pipeline_id=pipeline.id,
+                    message=f"Run {run_id!r} not found for {pipeline.id}.",
+                )
+            if not runs:
+                return StepLogsPanel(
+                    pipeline_id=pipeline.id,
+                    message=f"No recorded runs yet for {pipeline.id}.",
+                )
+            return StepLogsPanel(pipeline_id=pipeline.id)
 
         return StepLogsPanel(
             pipeline_id=pipeline.id,

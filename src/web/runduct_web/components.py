@@ -784,6 +784,7 @@ class StreamLogBox(Component[NoChildren, StreamLogBoxAttrs]):
 
 class StepLogsPanelAttrs(Attrs):
     pipeline_id: str
+    run_id: NotRequired[str | None]
     step_logs: NotRequired[StepLogs | None]
     message: NotRequired[str | None]
     oob: NotRequired[bool]
@@ -793,14 +794,13 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
     @override
     def render(self) -> Box:
         if (step_logs := self.attrs.get("step_logs")) is None:
-            box = Box(
-                MessageInfo(
-                    msg
-                    if (msg := self.attrs.get("message")) is not None
-                    else "Click any step above to inspect its stdout and stderr."
-                ),
-                id="step-logs",
-            )
+            if (msg := self.attrs.get("message")) is None:
+                msg = (
+                    "Click any step above to inspect its stdout and stderr."
+                    if self.attrs.get("run_id") is not None
+                    else "Select a run above to inspect step logs."
+                )
+            box = Box(MessageInfo(msg), id="step-logs")
             if self.attrs.get("oob"):
                 box.attrs["hx_swap_oob"] = "outerHTML"
             return box
@@ -829,7 +829,7 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
                 Button(
                     "Close",
                     classes=["small"],
-                    hx_get=f"/pipelines/{pid}/steps/{sname}/logs?closed=1",
+                    hx_get=f"/pipelines/{pid}/steps/{sname}/logs?{urlencode({'closed': '1', 'run_id': step_logs.run_id})}",
                     hx_target="#step-logs",
                     hx_swap="outerHTML",
                 ),
@@ -1045,7 +1045,9 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
             ),
         ]
         if self.attrs.get("reset_step_logs"):
-            items.append(StepLogsPanel(pipeline_id=pipeline.id, oob=True))
+            items.append(
+                StepLogsPanel(pipeline_id=pipeline.id, run_id=run_id, oob=True)
+            )
         if self.attrs.get("wake_journal"):
             items.append(
                 JournalPoller(
@@ -1103,6 +1105,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                 ),
                 StepLogsPanel(
                     pipeline_id=pipeline.id,
+                    run_id=run_id,
                     step_logs=self.attrs.get("step_logs"),
                 ),
                 JournalPanel(pipeline_id=pipeline.id),
