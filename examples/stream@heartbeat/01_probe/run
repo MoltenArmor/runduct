@@ -8,6 +8,7 @@ import sys
 import time
 from datetime import UTC, datetime
 
+
 def _stop(_signum: int, _frame: object) -> None:
     raise SystemExit(0)
 
@@ -22,7 +23,9 @@ try:
         load1, load5, load15 = os.getloadavg()
         record = {
             "seq": seq,
-            "ts": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "ts": datetime.now(UTC)
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z"),
             "load1": round(load1, 2),
             "load5": round(load5, 2),
             "load15": round(load15, 2),

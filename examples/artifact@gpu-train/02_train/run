@@ -4,7 +4,9 @@ import os
 from pathlib import Path
 
 samples = json.loads(
-    Path(os.environ["RUNDUCT_IN_DATASET"]).joinpath("samples.json").read_text(encoding="utf-8")
+    Path(os.environ["RUNDUCT_IN_DATASET"])
+    .joinpath("samples.json")
+    .read_text(encoding="utf-8")
 )
 weight = sum(samples) / len(samples)
 Path(os.environ["RUNDUCT_OUT_WEIGHTS"]).joinpath("model.json").write_text(

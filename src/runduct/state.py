@@ -260,12 +260,7 @@ def _prune_runs_dir(
             remaining = [*runs_dir.iterdir()]
         except OSError:
             remaining = None
-        if (
-            remaining is not None
-            and len(remaining) == 1
-            and remaining[0].name == ".slots"
-            and not _has_active_slots(runs_dir)
-        ):
+        if remaining == [runs_dir / ".slots"] and not _has_active_slots(runs_dir):
             remove_dir(runs_dir / ".slots")
         try:
             runs_dir.rmdir()
@@ -405,8 +400,7 @@ def open_run(
         run_id = (
             f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
         )
-        tmp_dir = runs_dir / f".{run_id}.tmp"
-        run_dir = runs_dir / run_id
+        tmp_dir, run_dir = runs_dir / f".{run_id}.tmp", runs_dir / run_id
 
         cache = (
             resolved_state / "cache"
@@ -524,9 +518,11 @@ def _load_summary(pipeline_id: str, run_dir: Path) -> RunSummary:
                 case Event.RUN_STARTED:
                     started_at = ev["ts"]
                 case Event.RUN_FINISHED:
-                    finished_at = ev["ts"]
-                    status = RunStatus(ev["status"])
-                    duration = float(ev["duration"])
+                    finished_at, status, duration = (
+                        ev["ts"],
+                        RunStatus(ev["status"]),
+                        float(ev["duration"]),
+                    )
                 case _:
                     pass
 

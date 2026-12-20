@@ -11,15 +11,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Self
 
-type JSON = (
-    dict[str, JSON]
-    | list[JSON]
-    | str
-    | int
-    | float
-    | bool
-    | None
-)
+type JSON = dict[str, JSON] | list[JSON] | str | int | float | bool | None
 type EnvItem = str | tuple[str, str]
 
 

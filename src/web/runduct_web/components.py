@@ -100,8 +100,10 @@ class StatusBanner(Component[NoChildren, StatusBannerAttrs]):
         if (err := self.attrs.get("systemd_error")) is not None:
             return MessageWarning(Title("systemd unavailable"), err)
 
-        active_units = self.attrs["active_units"]
-        body = self.attrs.get("description") or self.attrs["pipeline_id"]
+        active_units, body = (
+            self.attrs["active_units"],
+            self.attrs.get("description") or self.attrs["pipeline_id"],
+        )
         if not active_units:
             return Message(Title("idle"), body)
 
@@ -241,7 +243,12 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
                         hx_target="#pipeline-status",
                         hx_swap="outerHTML",
                     ),
-                    classes=["cluster", "justify-space-between", "align-center", "small"],
+                    classes=[
+                        "cluster",
+                        "justify-space-between",
+                        "align-center",
+                        "small",
+                    ],
                 )
                 for u in active_units
             )
@@ -538,8 +545,10 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
             if run_id is not None
             else f"/pipelines/{pid}/steps/{sname}/logs"
         )
-        label = f"{step.name} ({status})" if status is not None else step.name
-        btn_cls = _status_button_cls(status)
+        label, btn_cls = (
+            f"{step.name} ({status})" if status is not None else step.name,
+            _status_button_cls(status),
+        )
 
         buttons: list[AnyChildren] = [
             btn_cls(
@@ -1020,10 +1029,9 @@ class EmptyMainAttrs(Attrs):
 class EmptyMain(Component[NoChildren, EmptyMainAttrs]):
     @override
     def render(self) -> main:
-        error = self.attrs.get("error")
         content: AnyChildren = (
             MessageDanger(Title("Failed to scan pipelines"), error)
-            if error is not None
+            if (error := self.attrs.get("error")) is not None
             else MessageInfo(
                 Title("Select a pipeline"),
                 f"Serving pipelines from {self.attrs['pipelines_dir']}.",

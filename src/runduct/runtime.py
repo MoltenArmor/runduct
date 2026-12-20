@@ -306,19 +306,18 @@ def run_step(
     extra_env: Mapping[str, str] | None = None,
     before_attempt: Callable[[int], None] | None = None,
 ) -> StepResult:
-    stdout_file = layout.stdout_file(step.name)
-    stderr_file = layout.stderr_file(step.name)
-    work_dir = layout.step_work_dir(step.name)
-    cache_dir = layout.step_cache_dir(step.name)
+    stdout_file, stderr_file, work_dir, cache_dir = (
+        layout.stdout_file(step.name),
+        layout.stderr_file(step.name),
+        layout.step_work_dir(step.name),
+        layout.step_cache_dir(step.name),
+    )
     env = build_step_env(
         step, spec, layout, override_env=override_env, extra_env=extra_env
     )
 
-    t0 = time.monotonic()
-
-    status = StepStatus.FAILED
+    t0, status, attempts = time.monotonic(), StepStatus.FAILED, 0
     rc: int | None = None
-    attempts = 0
 
     for attempt in range(1, step.retries + 2):
         if ctrl.is_stopped:
@@ -364,9 +363,7 @@ def run_step(
                 ),
             )
 
-    return finish_step(
-        step, status, rc, attempts, time.monotonic() - t0, layout, sink
-    )
+    return finish_step(step, status, rc, attempts, time.monotonic() - t0, layout, sink)
 
 
 def schedule(
@@ -385,7 +382,6 @@ def schedule(
     step_to_result: dict[str, StepResult] = {}
     future_to_step: dict[Future[StepResult], str] = {}
     has_failure = False
-
     with ThreadPoolExecutor(spec.max_workers) as tpe:
         try:
             while sorter.is_active():
@@ -439,14 +435,12 @@ def schedule(
         finally:
             tpe.shutdown(wait=False, cancel_futures=True)
 
-    return tuple(
-        step_to_result[s.name] for s in spec.steps if s.name in step_to_result
-    )
+    return tuple(step_to_result[s.name] for s in spec.steps if s.name in step_to_result)
 
 
 def _sd_notify(state: str) -> None:
     """Send a systemd sd_notify datagram if NOTIFY_SOCKET is set (no-op otherwise)."""
-    if (addr := os.getenv("NOTIFY_SOCKET")) is None or not addr:
+    if not (addr := os.getenv("NOTIFY_SOCKET")):
         return
     target = "\0" + addr[1:] if addr.startswith("@") else addr
     try:
@@ -475,22 +469,20 @@ def execute_run(
     override_env: Mapping[str, str] | None = None,
 ) -> RunResult:
     """Shared run lifecycle: emit RUN_STARTED, invoke executor body, emit RUN_FINISHED."""
-    t0 = time.monotonic()
-    ctrl = RunCtrl()
+    t0, ctrl = time.monotonic(), RunCtrl()
 
     with _trap_sigterm(ctrl), EventSink(layout, json_stream=json_stream) as sink:
         started_fields: dict[str, JSON] = {
             "pipeline_id": spec.id,
             "kind": str(spec.kind),
             "run_dir": str(layout.run_dir),
+            **({"resume_from": resume_from} if resume_from is not None else {}),
+            **({"step": step} if step is not None else {}),
+            **({"env_keys": [*sorted(override_env)]} if override_env else {}),
         }
-        if resume_from is not None:
-            started_fields["resume_from"] = resume_from
-        if step is not None:
-            started_fields["step"] = step
-        if override_env:
-            started_fields["env_keys"] = [*sorted(override_env)]
+
         sink.emit(Event.RUN_STARTED, **started_fields)
+
         _sd_notify(f"READY=1\nSTATUS=run_id={layout.run_id}")
 
         try:

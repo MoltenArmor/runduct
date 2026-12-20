@@ -175,7 +175,9 @@ class Systemd:
         if not units:
             return
         try:
-            proc = _run_cmd(("systemctl", "--system", "stop", "--no-block", "--", *units))
+            proc = _run_cmd(
+                ("systemctl", "--system", "stop", "--no-block", "--", *units)
+            )
         except OSError as exc:
             raise RuntimeError(str(exc)) from exc
         if proc.returncode != 0:

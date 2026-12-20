@@ -45,7 +45,7 @@ from runduct.state import RunLayout, open_run, reset_dir
 
 def _build_pipe_env(
     step: StepSpec,
-    ref_to_fifo: dict[PortRef, Path],
+    ref_to_fifo: Mapping[PortRef, Path],
 ) -> dict[str, str]:
     env: dict[str, str] = {}
     for port, ref in step.inputs.items():
@@ -74,9 +74,7 @@ def _setup_channels(
     for step in spec.steps:
         for port, ref in step.inputs.items():
             if port == "default" and ref.output == "default":
-                r_fd, w_fd = os.pipe()
-                step_to_stdin[step.name] = r_fd
-                step_to_stdout[ref.step] = w_fd
+                step_to_stdin[step.name], step_to_stdout[ref.step] = os.pipe()
             else:
                 layout.pipes_dir.mkdir(parents=True, exist_ok=True)
                 fifo = layout.pipe_file(ref.step, ref.output)
@@ -92,9 +90,7 @@ def _kill_peers(
     exclude: Iterable[str] = (),
 ) -> None:
     excluded = frozenset(exclude)
-    killpg_many(
-        proc for name, proc in step_to_proc.items() if name not in excluded
-    )
+    killpg_many(proc for name, proc in step_to_proc.items() if name not in excluded)
 
 
 def run_stream(

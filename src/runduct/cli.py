@@ -43,7 +43,9 @@ def _parse_override_env_json(raw: str | None) -> dict[str, str]:
     env: dict[str, str] = {}
     for k, v in obj.items():
         if not isinstance(k, str) or not isinstance(v, str):
-            raise TypeError("RUNDUCT_OVERRIDE_ENV must map string keys to string values")
+            raise TypeError(
+                "RUNDUCT_OVERRIDE_ENV must map string keys to string values"
+            )
         env[_assert_env_key(k)] = v
     return env
 
@@ -100,7 +102,7 @@ def _format_pipeline(spec: PipelineSpec) -> str:
                 f"  - {s.name:<22} needs=[{', '.join(s.needs)}]"
                 f"{f' in={{{', '.join(f'{k}<-{v}' for k, v in s.inputs.items())}}}' if s.inputs else ''}"
                 f"{f' out=[{', '.join(s.outputs)}]' if s.outputs else ''}"
-                f"{f' timeout={s.timeout}s' if s.timeout else ''}"
+                f"{f' timeout={s.timeout}s' if s.timeout is not None else ''}"
                 f"{f' retries={s.retries}' if s.retries else ''}"
                 for s in spec.steps
             ),
@@ -129,7 +131,9 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("list", help="Scan and list pipelines under a directory")
-    s.add_argument("root", nargs="?", default=".", help="Directory to scan (default: .)")
+    s.add_argument(
+        "root", nargs="?", default=".", help="Directory to scan (default: .)"
+    )
     s.add_argument("--json", action="store_true", help="Output JSON")
 
     s = sub.add_parser("inspect", help="Parse and display pipeline topology")
@@ -198,8 +202,10 @@ def main() -> None:
 
         case "run":
             spec = scan_pipeline(Path(args.pipeline_dir))
-            resume = _resolve_override_str(args.resume, "RUNDUCT_OVERRIDE_RESUME")
-            step = _resolve_override_str(args.step, "RUNDUCT_OVERRIDE_STEP")
+            resume, step = (
+                _resolve_override_str(args.resume, "RUNDUCT_OVERRIDE_RESUME"),
+                _resolve_override_str(args.step, "RUNDUCT_OVERRIDE_STEP"),
+            )
             override_env = {
                 **_parse_override_env_json(os.getenv("RUNDUCT_OVERRIDE_ENV")),
                 **_parse_cli_env(args.env),

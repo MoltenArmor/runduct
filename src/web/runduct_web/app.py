@@ -269,8 +269,10 @@ def create_app(cfg: WebConfig) -> LudicApp:
 
     @app.get("/partials/units")
     def partial_units(request: Request) -> UnitList:
-        active_id = _get_query_param(request, "active")
-        pipelines = fetch_pipelines(cfg)
+        active_id, pipelines = (
+            _get_query_param(request, "active"),
+            fetch_pipelines(cfg),
+        )
         units = Systemd.fetch_units(pipelines)
         return UnitList(
             pipelines=pipelines,
@@ -355,7 +357,8 @@ def create_app(cfg: WebConfig) -> LudicApp:
             targets: tuple[str, ...] = (unit,)
         else:
             targets = tuple(
-                u.unit for u in Systemd.fetch_units((pipeline,)).for_pipeline(pipeline.id)
+                u.unit
+                for u in Systemd.fetch_units((pipeline,)).for_pipeline(pipeline.id)
             )
 
         try:

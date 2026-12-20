@@ -138,7 +138,9 @@ def run_artifact(
     override_env: Mapping[str, str] | None = None,
 ) -> RunResult:
     if spec.kind is not PipelineKind.ARTIFACT:
-        raise ValueError(f"run_artifact requires an artifact pipeline, got: {spec.kind}")
+        raise ValueError(
+            f"run_artifact requires an artifact pipeline, got: {spec.kind}"
+        )
 
     target = resolve_target_step(spec, step)
 

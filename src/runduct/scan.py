@@ -18,7 +18,13 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TypedDict, cast
 
-from runduct.models import EnvItem, PipelineKind, PipelineSpec, PortRef, StepSpec
+from runduct.models import (
+    EnvItem,
+    PipelineKind,
+    PipelineSpec,
+    PortRef,
+    StepSpec,
+)
 
 
 class StepYamlConf(TypedDict, total=False):
@@ -138,7 +144,9 @@ def _parse_timeout(raw: object, label: str) -> float | None:
     if raw is None:
         return None
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        raise TypeError(f"timeout of {label} must be a number, got: {type(raw).__name__}")
+        raise TypeError(
+            f"timeout of {label} must be a number, got: {type(raw).__name__}"
+        )
     if (timeout := float(raw)) <= 0:
         raise ValueError(f"timeout of {label} must be > 0: {timeout}")
     return timeout
@@ -148,7 +156,9 @@ def _parse_retries(raw: object, kind: PipelineKind, label: str) -> int:
     if raw is None:
         return 0
     if isinstance(raw, bool) or not isinstance(raw, int):
-        raise TypeError(f"retries of {label} must be an integer, got: {type(raw).__name__}")
+        raise TypeError(
+            f"retries of {label} must be an integer, got: {type(raw).__name__}"
+        )
     if raw < 0:
         raise ValueError(f"retries of {label} must be >= 0: {raw}")
     if kind is PipelineKind.STREAM and raw > 0:
@@ -220,8 +230,7 @@ def _build_steps(
                 f"Step {name!r} does not support 'env'; declare 'env' at pipeline level"
             )
 
-        outputs = step_to_outputs[name]
-        raw_inputs = sc.get("inputs")
+        outputs, raw_inputs = step_to_outputs[name], sc.get("inputs")
 
         if kind is PipelineKind.SIMPLE and (outputs or raw_inputs):
             raise ValueError(
@@ -253,9 +262,7 @@ def _build_steps(
                 consumed_streams.add(ref)
 
         explicit_needs = (
-            tuple(raw_needs)
-            if (raw_needs := sc.get("needs")) is not None
-            else ()
+            tuple(raw_needs) if (raw_needs := sc.get("needs")) is not None else ()
         )
         if kind is PipelineKind.STREAM and explicit_needs:
             raise ValueError(
@@ -270,15 +277,13 @@ def _build_steps(
             dict.fromkeys((*explicit_needs, *(ref.step for ref in inputs.values())))
         )
 
-        timeout = (
+        timeout, retries = (
             _parse_timeout(sc["timeout"], f"step {name!r}")
             if "timeout" in sc
-            else default_timeout
-        )
-        retries = (
+            else default_timeout,
             _parse_retries(sc["retries"], kind, f"step {name!r}")
             if "retries" in sc
-            else default_retries
+            else default_retries,
         )
 
         return StepSpec(
@@ -295,9 +300,7 @@ def _build_steps(
     steps = tuple(build_step(*item) for item in scanned)
     if kind is PipelineKind.STREAM:
         declared = {
-            PortRef(name, out)
-            for name, outs in step_to_outputs.items()
-            for out in outs
+            PortRef(name, out) for name, outs in step_to_outputs.items() for out in outs
         }
         if unconsumed := declared - consumed_streams:
             raise ValueError(
@@ -333,9 +336,7 @@ def scan_pipeline(root: Path) -> PipelineSpec:
     if raw_desc is None:
         description = None
     elif not isinstance(raw_desc, str):
-        raise TypeError(
-            f"description must be a string, got: {type(raw_desc).__name__}"
-        )
+        raise TypeError(f"description must be a string, got: {type(raw_desc).__name__}")
     else:
         description = raw_desc.strip() or None
 
@@ -345,11 +346,15 @@ def scan_pipeline(root: Path) -> PipelineSpec:
         is not None
         else 4
     )
-    concurrency = _parse_positive_int(conf.get("concurrency"), "concurrency")
-    history = _parse_positive_int(conf.get("history"), "history")
-    fail_fast = _parse_fail_fast(conf.get("fail_fast"))
-    default_timeout = _parse_timeout(conf.get("timeout"), f"pipeline {name!r}")
-    default_retries = _parse_retries(conf.get("retries"), kind, f"pipeline {name!r}")
+    concurrency, history, fail_fast = (
+        _parse_positive_int(conf.get("concurrency"), "concurrency"),
+        _parse_positive_int(conf.get("history"), "history"),
+        _parse_fail_fast(conf.get("fail_fast")),
+    )
+    default_timeout, default_retries = (
+        _parse_timeout(conf.get("timeout"), f"pipeline {name!r}"),
+        _parse_retries(conf.get("retries"), kind, f"pipeline {name!r}"),
+    )
 
     steps = _build_steps(
         kind,
