@@ -714,6 +714,31 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                     classes=["cluster", "small"],
                 )
             )
+            if (
+                run_id is not None
+                and (
+                    selected_run := next((r for r in runs if r.run_id == run_id), None)
+                )
+                is not None
+                and (resume_from := selected_run.resume_from) is not None
+            ):
+                children.append(
+                    div(
+                        Paragraph("Resumed from:"),
+                        (
+                            Button(
+                                resume_from,
+                                classes=["small"],
+                                hx_get=f"/pipelines/{pid}?{urlencode({'run_id': resume_from})}",
+                                hx_target="#main",
+                                hx_swap="outerHTML",
+                            )
+                            if any(r.run_id == resume_from for r in runs)
+                            else Code(resume_from)
+                        ),
+                        classes=["cluster", "align-center", "small"],
+                    )
+                )
         else:
             children.append(Paragraph("No recorded runs yet."))
 
@@ -781,6 +806,23 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
             return box
 
         pid, sname = _url_id(self.attrs["pipeline_id"]), _url_id(step_logs.step)
+        para = Paragraph(
+            Code(
+                "  ".join(
+                    part
+                    for part in (
+                        f"run={step_logs.run_id}",
+                        f"status={step_logs.status}"
+                        if step_logs.status is not None
+                        else None,
+                        f"from={step_logs.cached_from}"
+                        if step_logs.cached_from is not None
+                        else None,
+                    )
+                    if part is not None
+                )
+            )
+        )
         children: list[AnyChildren] = [
             header(
                 H3(f"Step: {step_logs.step}", classes=["no-block-margin"]),
@@ -793,12 +835,20 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
                 ),
                 classes=["cluster", "justify-space-between", "align-center"],
             ),
-            Paragraph(
-                Code(
-                    f"run={step_logs.run_id}  status={step_logs.status}"
-                    if step_logs.status is not None
-                    else f"run={step_logs.run_id}"
+            (
+                div(
+                    para,
+                    Button(
+                        "View source logs",
+                        classes=["small"],
+                        hx_get=f"/pipelines/{pid}/steps/{sname}/logs?{urlencode({'run_id': step_logs.cached_from})}",
+                        hx_target="#step-logs",
+                        hx_swap="outerHTML",
+                    ),
+                    classes=["cluster", "align-center", "small"],
                 )
+                if step_logs.cached_from is not None
+                else para
             ),
         ]
         if step_logs.error is not None:

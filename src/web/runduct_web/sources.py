@@ -8,7 +8,7 @@ import subprocess
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import NotRequired, TypedDict, cast
 
 from runduct_web.models import (
     JournalBatch,
@@ -31,6 +31,7 @@ class _EventRecord(TypedDict):
     event: str
     step: str
     status: str
+    from_run: NotRequired[str]
 
 
 def _run_cmd(
@@ -286,12 +287,12 @@ def fetch_runs(cfg: WebConfig, pipeline_id: str) -> tuple[RunView, ...]:
     )
 
 
-def load_step_statuses(
+def load_step_events(
     run_dir: Path,
     *,
     is_running: bool = True,
-) -> Mapping[str, str]:
-    """Read step statuses from a run's `events.jsonl` (best-effort)."""
+) -> tuple[Mapping[str, str], Mapping[str, str]]:
+    """Read step statuses and cache origins from a run's `events.jsonl` (best-effort)."""
     try:
         lines = (
             (run_dir / "events.jsonl")
@@ -299,9 +300,10 @@ def load_step_statuses(
             .splitlines()
         )
     except OSError:
-        return {}
+        return {}, {}
 
     step_to_status: dict[str, str] = {}
+    step_to_cached_from: dict[str, str] = {}
     for line in lines:
         if not line.strip():
             continue
@@ -316,15 +318,20 @@ def load_step_statuses(
                 step_to_status[ev["step"]] = ev["status"]
             case "step_cached":
                 step_to_status[ev["step"]] = "cached"
+                if (raw := ev.get("from_run")) is not None and (
+                    from_run := raw.strip()
+                ):
+                    step_to_cached_from[ev["step"]] = from_run
             case "step_skipped":
                 step_to_status[ev["step"]] = "skipped"
             case _:
                 pass
     if not is_running:
-        return {
-            k: ("failed" if v == "running" else v) for k, v in step_to_status.items()
-        }
-    return step_to_status
+        return (
+            {k: ("failed" if v == "running" else v) for k, v in step_to_status.items()},
+            step_to_cached_from,
+        )
+    return step_to_status, step_to_cached_from
 
 
 def load_run_env(run_dir: Path) -> Mapping[str, str]:
@@ -359,6 +366,7 @@ def read_step_logs(
     step: str,
     status: str | None = None,
     *,
+    cached_from: str | None = None,
     max_bytes: int = 128 * 1024,
 ) -> StepLogs:
     """Read tail of `<run_dir>/logs/<step>.{stdout,stderr}` without mutating disk."""
@@ -384,6 +392,7 @@ def read_step_logs(
         status=status,
         stdout=stdout,
         stderr=stderr,
+        cached_from=cached_from,
         stdout_truncated=stdout_trunc,
         stderr_truncated=stderr_trunc,
         error="; ".join(errors) if errors else None,

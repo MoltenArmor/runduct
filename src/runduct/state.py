@@ -25,7 +25,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import NotRequired, TypedDict, cast
 
 from runduct.models import Event, PipelineSpec, RunStatus, RunSummary, StepStatus
 
@@ -40,6 +40,7 @@ class _EventRecord(TypedDict):
     step: str
     status: str
     duration: float
+    resume_from: NotRequired[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -504,6 +505,7 @@ def _load_summary(pipeline_id: str, run_dir: Path) -> RunSummary:
     started_at: str | None = None
     finished_at: str | None = None
     duration: float | None = None
+    resume_from: str | None = None
 
     if (events_path := run_dir / "events.jsonl").is_file():
         for line in events_path.read_text(encoding="utf-8").splitlines():
@@ -515,7 +517,7 @@ def _load_summary(pipeline_id: str, run_dir: Path) -> RunSummary:
                 continue
             match ev["event"]:
                 case Event.RUN_STARTED:
-                    started_at = ev["ts"]
+                    started_at, resume_from = ev["ts"], ev.get("resume_from")
                 case Event.RUN_FINISHED:
                     finished_at, status, duration = (
                         ev["ts"],
@@ -537,6 +539,7 @@ def _load_summary(pipeline_id: str, run_dir: Path) -> RunSummary:
         finished_at=finished_at,
         duration=duration,
         run_dir=run_dir,
+        resume_from=resume_from,
     )
 
 

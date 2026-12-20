@@ -190,6 +190,7 @@ class RunSummary:
     finished_at: str | None
     duration: float | None
     run_dir: Path
+    resume_from: str | None = None
 
     def to_json(self) -> dict[str, JSON]:
         return {
@@ -200,4 +201,5 @@ class RunSummary:
             "finished_at": self.finished_at,
             "duration": self.duration,
             "run_dir": str(self.run_dir),
+            "resume_from": self.resume_from,
         }

@@ -47,6 +47,7 @@ class RunPayload(TypedDict):
     finished_at: str | None
     duration: float | None
     run_dir: str
+    resume_from: NotRequired[str | None]
 
 
 class UnitListEntry(TypedDict):
@@ -245,6 +246,7 @@ class RunView:
     finished_at: str | None
     duration: float | None
     run_dir: Path
+    resume_from: str | None = None
 
     @classmethod
     def from_json(cls, raw: RunPayload) -> Self:
@@ -256,6 +258,7 @@ class RunView:
             finished_at=_strip_or_none(raw["finished_at"]),
             duration=float(d) if (d := raw["duration"]) is not None else None,
             run_dir=Path(raw["run_dir"]),
+            resume_from=_strip_or_none(raw.get("resume_from")),
         )
 
 
@@ -266,6 +269,7 @@ class StepLogs:
     status: str | None
     stdout: str | None
     stderr: str | None
+    cached_from: str | None = None
     stdout_truncated: bool = False
     stderr_truncated: bool = False
     error: str | None = None

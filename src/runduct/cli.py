@@ -118,6 +118,7 @@ def _format_runs(pipeline_id: str, summaries: tuple[RunSummary, ...]) -> str:
             f"{r.run_id}  {r.status!s:<10} "
             f"{f'{r.duration:.2f}s' if r.duration is not None else '-':<8} "
             f"{r.run_dir}"
+            f"{f'  resume={r.resume_from}' if r.resume_from is not None else ''}"
         )
         for r in summaries
     )

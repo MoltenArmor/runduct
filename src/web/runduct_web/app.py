@@ -38,7 +38,7 @@ from runduct_web.sources import (
     fetch_pipelines,
     fetch_runs,
     load_run_env,
-    load_step_statuses,
+    load_step_events,
     parse_env_pairs,
     read_step_logs,
     read_step_script,
@@ -88,7 +88,12 @@ class _WebViews:
         *,
         run_id: str | None = None,
         select_latest: bool = False,
-    ) -> tuple[tuple[RunView, ...], RunView | None, Mapping[str, str]]:
+    ) -> tuple[
+        tuple[RunView, ...],
+        RunView | None,
+        Mapping[str, str],
+        Mapping[str, str],
+    ]:
         runs = fetch_runs(self.cfg, pipeline.id)
         selected_run = (
             runs[0]
@@ -99,15 +104,15 @@ class _WebViews:
                 else None
             )
         )
-        step_to_status = (
-            load_step_statuses(
+        step_to_status, step_to_cached_from = (
+            load_step_events(
                 selected_run.run_dir,
                 is_running=(selected_run.status == "running"),
             )
             if selected_run is not None
-            else {}
+            else ({}, {})
         )
-        return runs, selected_run, step_to_status
+        return runs, selected_run, step_to_status, step_to_cached_from
 
     def fetch_pipeline(
         self,
@@ -139,7 +144,7 @@ class _WebViews:
         wake_journal: bool = False,
         reset_step_logs: bool = False,
     ) -> StatusUpdate:
-        runs, selected_run, step_to_status = self.fetch_run_snapshot(
+        runs, selected_run, step_to_status, _ = self.fetch_run_snapshot(
             pipeline, run_id=run_id, select_latest=select_latest
         )
         return StatusUpdate(
@@ -200,8 +205,8 @@ class _WebViews:
         run_id: str | None = None,
         step_name: str | None = None,
     ) -> PipelineDetail:
-        runs, selected_run, step_to_status = self.fetch_run_snapshot(
-            pipeline, run_id=run_id
+        runs, selected_run, step_to_status, step_to_cached_from = (
+            self.fetch_run_snapshot(pipeline, run_id=run_id)
         )
         return PipelineDetail(
             pipeline=pipeline,
@@ -214,6 +219,7 @@ class _WebViews:
                     selected_run.run_dir,
                     step_name,
                     step_to_status.get(step_name),
+                    cached_from=step_to_cached_from.get(step_name),
                 )
                 if (
                     step_name is not None
@@ -446,8 +452,8 @@ def create_app(cfg: WebConfig) -> LudicApp:
         _, pipeline, _ = resolved
 
         run_id = _get_query_param(request, "run_id")
-        runs, selected_run, step_to_status = views.fetch_run_snapshot(
-            pipeline, run_id=run_id
+        runs, selected_run, step_to_status, step_to_cached_from = (
+            views.fetch_run_snapshot(pipeline, run_id=run_id)
         )
         if selected_run is None:
             if run_id is not None:
@@ -461,7 +467,10 @@ def create_app(cfg: WebConfig) -> LudicApp:
         return StepLogsPanel(
             pipeline_id=pipeline.id,
             step_logs=read_step_logs(
-                selected_run.run_dir, step, step_to_status.get(step)
+                selected_run.run_dir,
+                step,
+                step_to_status.get(step),
+                cached_from=step_to_cached_from.get(step),
             ),
         )
 
