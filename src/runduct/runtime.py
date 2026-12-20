@@ -143,8 +143,7 @@ def killpg_many(
     grace: float = 3.0,
 ) -> None:
     """Send SIGTERM to live process groups, then SIGKILL survivors after a shared grace window."""
-    live = [proc for proc in procs if proc.poll() is None]
-    if not live:
+    if not (live := [proc for proc in procs if proc.poll() is None]):
         return
     for proc in live:
         try:
@@ -471,6 +470,19 @@ def execute_run(
     """Shared run lifecycle: emit RUN_STARTED, invoke executor body, emit RUN_FINISHED."""
     t0, ctrl = time.monotonic(), RunCtrl()
 
+    if override_env:
+        with os.fdopen(
+            os.open(
+                layout.env_path,
+                os.O_CREAT | os.O_WRONLY | os.O_TRUNC | os.O_CLOEXEC,
+                0o600,
+            ),
+            "w",
+            encoding="utf-8",
+        ) as fp:
+            json.dump(dict(override_env), fp, ensure_ascii=False, indent=2)
+            fp.write("\n")
+
     with _trap_sigterm(ctrl), EventSink(layout, json_stream=json_stream) as sink:
         started_fields: dict[str, JSON] = {
             "pipeline_id": spec.id,
@@ -480,7 +492,6 @@ def execute_run(
             **({"step": step} if step is not None else {}),
             **({"env_keys": [*sorted(override_env)]} if override_env else {}),
         }
-
         sink.emit(Event.RUN_STARTED, **started_fields)
 
         _sd_notify(f"READY=1\nSTATUS=run_id={layout.run_id}")
@@ -492,12 +503,13 @@ def execute_run(
             steps = ()
 
         duration = time.monotonic() - t0
-        stopped_ok = not ctrl.is_stopped or (
-            spec.kind is PipelineKind.STREAM and len(steps) == len(spec.steps)
-        )
         status = (
             RunStatus.SUCCEEDED
-            if stopped_ok and all(r.status in OK_STATUSES for r in steps)
+            if (
+                not ctrl.is_stopped
+                or (spec.kind is PipelineKind.STREAM and len(steps) == len(spec.steps))
+            )
+            and all(r.status in OK_STATUSES for r in steps)
             else RunStatus.FAILED
         )
         sink.emit(

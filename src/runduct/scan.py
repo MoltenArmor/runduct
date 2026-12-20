@@ -105,11 +105,16 @@ def load_yaml(path: Path) -> PipelineYamlConf:
 
 
 def scan_steps(root: Path) -> tuple[tuple[str, Path, Path], ...]:
-    dirs = sorted(
-        (p for p in root.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))),
-        key=lambda p: p.name,
-    )
-    if not dirs:
+    if not (
+        dirs := sorted(
+            (
+                p
+                for p in root.iterdir()
+                if p.is_dir() and not p.name.startswith((".", "_"))
+            ),
+            key=lambda p: p.name,
+        )
+    ):
         raise ValueError(f"No step subdirectories found in pipeline directory: {root}")
 
     for d in dirs:
@@ -277,15 +282,6 @@ def _build_steps(
             dict.fromkeys((*explicit_needs, *(ref.step for ref in inputs.values())))
         )
 
-        timeout, retries = (
-            _parse_timeout(sc["timeout"], f"step {name!r}")
-            if "timeout" in sc
-            else default_timeout,
-            _parse_retries(sc["retries"], kind, f"step {name!r}")
-            if "retries" in sc
-            else default_retries,
-        )
-
         return StepSpec(
             name=name,
             root=step_dir,
@@ -293,19 +289,30 @@ def _build_steps(
             needs=needs,
             outputs=outputs,
             inputs=inputs,
-            timeout=timeout,
-            retries=retries,
+            timeout=(
+                _parse_timeout(sc["timeout"], f"step {name!r}")
+                if "timeout" in sc
+                else default_timeout
+            ),
+            retries=(
+                _parse_retries(sc["retries"], kind, f"step {name!r}")
+                if "retries" in sc
+                else default_retries
+            ),
         )
 
     steps = tuple(build_step(*item) for item in scanned)
-    if kind is PipelineKind.STREAM:
-        declared = {
-            PortRef(name, out) for name, outs in step_to_outputs.items() for out in outs
+    if kind is PipelineKind.STREAM and (
+        unconsumed := {
+            PortRef(name, out)
+            for name, outs in step_to_outputs.items()
+            for out in outs
         }
-        if unconsumed := declared - consumed_streams:
-            raise ValueError(
-                f"stream pipeline has unconsumed output ports: {sorted(str(r) for r in unconsumed)}"
-            )
+        - consumed_streams
+    ):
+        raise ValueError(
+            f"stream pipeline has unconsumed output ports: {sorted(str(r) for r in unconsumed)}"
+        )
     return steps
 
 
@@ -340,13 +347,11 @@ def scan_pipeline(root: Path) -> PipelineSpec:
     else:
         description = raw_desc.strip() or None
 
-    max_workers = (
+    max_workers, concurrency, history, fail_fast = (
         mw
         if (mw := _parse_positive_int(conf.get("max_workers"), "max_workers"))
         is not None
-        else 4
-    )
-    concurrency, history, fail_fast = (
+        else 4,
         _parse_positive_int(conf.get("concurrency"), "concurrency"),
         _parse_positive_int(conf.get("history"), "history"),
         _parse_fail_fast(conf.get("fail_fast")),

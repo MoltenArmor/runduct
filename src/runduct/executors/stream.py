@@ -19,7 +19,6 @@ from collections.abc import Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from pathlib import Path
-from typing import IO
 
 from runduct.models import (
     Event,
@@ -123,22 +122,6 @@ def run_stream(
                         layout.step_cache_dir(step.name).mkdir(
                             parents=True, exist_ok=True
                         )
-                        stdin_target: int = (
-                            r_fd
-                            if (r_fd := step_to_stdin.get(step.name)) is not None
-                            else subprocess.DEVNULL
-                        )
-                        stdout_target: int | IO[bytes] = (
-                            w_fd
-                            if (w_fd := step_to_stdout.get(step.name)) is not None
-                            else stack.enter_context(
-                                open(layout.stdout_file(step.name), "wb")
-                            )
-                        )
-                        err_fp = stack.enter_context(
-                            open(layout.stderr_file(step.name), "wb")
-                        )
-
                         step_to_proc[step.name] = subprocess.Popen(
                             [str(step.entry)],
                             cwd=work_dir,
@@ -149,9 +132,21 @@ def run_stream(
                                 override_env=override_env,
                                 extra_env=_build_pipe_env(step, ref_to_fifo),
                             ),
-                            stdin=stdin_target,
-                            stdout=stdout_target,
-                            stderr=err_fp,
+                            stdin=(
+                                r_fd
+                                if (r_fd := step_to_stdin.get(step.name)) is not None
+                                else subprocess.DEVNULL
+                            ),
+                            stdout=(
+                                w_fd
+                                if (w_fd := step_to_stdout.get(step.name)) is not None
+                                else stack.enter_context(
+                                    open(layout.stdout_file(step.name), "wb")
+                                )
+                            ),
+                            stderr=stack.enter_context(
+                                open(layout.stderr_file(step.name), "wb")
+                            ),
                             start_new_session=True,
                         )
                         sink.emit(Event.STEP_STARTED, step=step.name, attempt=1)

@@ -62,10 +62,7 @@ class JournalRecord(TypedDict):
 
 
 def _strip_or_none(value: str | None) -> str | None:
-    if value is None:
-        return None
-    text = value.strip()
-    return text if text else None
+    return (value.strip() or None) if value is not None else None
 
 
 def _parse_env_items(raw: list[str | dict[str, str]]) -> tuple[EnvItem, ...]:
@@ -113,14 +110,13 @@ class StepView:
 
     @classmethod
     def from_json(cls, raw: StepPayload) -> Self:
-        timeout = raw["timeout"]
         return cls(
             name=raw["name"],
             entry=Path(raw["entry"]),
             needs=tuple(raw["needs"]),
             outputs=tuple(raw["outputs"]),
             inputs=dict(raw["inputs"]),
-            timeout=float(timeout) if timeout is not None else None,
+            timeout=float(t) if (t := raw["timeout"]) is not None else None,
             retries=raw["retries"],
         )
 
@@ -144,20 +140,19 @@ class PipelineView:
 
     @classmethod
     def from_json(cls, raw: PipelinePayload) -> Self:
-        timeout, cfg_path = raw["timeout"], raw["config_path"]
         return cls(
             id=raw["id"],
             kind=PipelineKind(raw["kind"]),
             name=raw["name"],
             description=_strip_or_none(raw["description"]),
             root=Path(raw["root"]),
-            config_path=Path(cfg_path) if cfg_path is not None else None,
+            config_path=Path(p) if (p := raw["config_path"]) is not None else None,
             max_workers=raw["max_workers"],
             concurrency=raw.get("concurrency"),
             history=raw.get("history"),
             fail_fast=raw["fail_fast"],
             env=_parse_env_items(raw["env"]),
-            timeout=float(timeout) if timeout is not None else None,
+            timeout=float(t) if (t := raw["timeout"]) is not None else None,
             retries=raw["retries"],
             steps=tuple(StepView.from_json(s) for s in raw["steps"]),
         )
@@ -177,8 +172,7 @@ class PipelineView:
 
     @property
     def static_unit(self) -> str:
-        prefix = "runduct-stream" if self.kind is PipelineKind.STREAM else "runduct"
-        return f"{prefix}@{self.id}.service"
+        return f"{'runduct-stream' if self.kind is PipelineKind.STREAM else 'runduct'}@{self.id}.service"
 
     @property
     def transient_prefix(self) -> str:
@@ -254,14 +248,13 @@ class RunView:
 
     @classmethod
     def from_json(cls, raw: RunPayload) -> Self:
-        duration = raw["duration"]
         return cls(
             run_id=raw["run_id"],
             pipeline_id=raw["pipeline_id"],
             status=raw["status"],
             started_at=_strip_or_none(raw["started_at"]),
             finished_at=_strip_or_none(raw["finished_at"]),
-            duration=float(duration) if duration is not None else None,
+            duration=float(d) if (d := raw["duration"]) is not None else None,
             run_dir=Path(raw["run_dir"]),
         )
 

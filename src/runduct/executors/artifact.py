@@ -145,9 +145,9 @@ def run_artifact(
     target = resolve_target_step(spec, step)
 
     if target is not None and target.inputs and resume_from is None:
-        refs = ", ".join(f"{k}<-{v}" for k, v in target.inputs.items())
         raise ValueError(
-            f"Step {target.name!r} requires upstream inputs ({refs}); "
+            f"Step {target.name!r} requires upstream inputs "
+            f"({', '.join(f'{k}<-{v}' for k, v in target.inputs.items())}); "
             "pass --resume <run_id|latest>"
         )
 
@@ -163,18 +163,23 @@ def run_artifact(
         else frozenset()
     )
 
-    if target is not None and target.inputs and prev_run_dir is not None:
-        missing = [
-            f"{port}<-{ref}"
-            for port, ref in target.inputs.items()
-            if prev_statuses.get(ref.step) not in OK_STATUSES
-            or not (prev_run_dir / "artifacts" / ref.step / ref.output).is_dir()
-        ]
-        if missing:
-            raise ValueError(
-                f"Cannot run step {target.name!r} from run {prev_run_dir.name!r}: "
-                f"missing upstream artifacts ({', '.join(missing)})"
-            )
+    if (
+        target is not None
+        and target.inputs
+        and prev_run_dir is not None
+        and (
+            missing := [
+                f"{port}<-{ref}"
+                for port, ref in target.inputs.items()
+                if prev_statuses.get(ref.step) not in OK_STATUSES
+                or not (prev_run_dir / "artifacts" / ref.step / ref.output).is_dir()
+            ]
+        )
+    ):
+        raise ValueError(
+            f"Cannot run step {target.name!r} from run {prev_run_dir.name!r}: "
+            f"missing upstream artifacts ({', '.join(missing)})"
+        )
 
     with open_run(spec, state_root=state_root, cache_root=cache_root) as layout:
         layout.clean_prior_work()

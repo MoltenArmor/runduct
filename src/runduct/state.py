@@ -47,6 +47,7 @@ class RunLayout:
     run_id: str
     run_dir: Path
     spec_path: Path
+    env_path: Path
     events_path: Path
     logs_dir: Path
     cache_dir: Path
@@ -133,8 +134,7 @@ def reset_dir(path: Path) -> None:
 
 def _referenced_runs(run_dir: Path, runs_root: Path) -> set[str]:
     """Find prior run IDs referenced by symlinked `artifacts/<step>/<port>` entries."""
-    artifacts_dir = run_dir / "artifacts"
-    if not artifacts_dir.is_dir():
+    if not (artifacts_dir := run_dir / "artifacts").is_dir():
         return set()
     refs: set[str] = set()
     try:
@@ -189,8 +189,7 @@ def _try_remove_run(run_dir: Path) -> bool:
 
 
 def _has_active_slots(runs_dir: Path) -> bool:
-    slots_dir = runs_dir / ".slots"
-    if not slots_dir.is_dir():
+    if not (slots_dir := runs_dir / ".slots").is_dir():
         return False
     try:
         lock_files = [p for p in slots_dir.iterdir() if p.is_file()]
@@ -276,8 +275,9 @@ def prune_runs(
     state_root: Path | None = None,
 ) -> tuple[str, ...]:
     """Prune old finished runs for a pipeline, returning removed run IDs."""
-    runs_dir = resolve_state_root(state_root) / "runs" / pipeline_id
-    return _prune_runs_dir(runs_dir, keep)
+    return _prune_runs_dir(
+        resolve_state_root(state_root) / "runs" / pipeline_id, keep
+    )
 
 
 def is_run_alive(run_dir: Path) -> bool:
@@ -440,6 +440,7 @@ def open_run(
                 run_id=run_id,
                 run_dir=run_dir,
                 spec_path=run_dir / "spec.json",
+                env_path=run_dir / "env.json",
                 events_path=run_dir / "events.jsonl",
                 logs_dir=run_dir / "logs",
                 cache_dir=cache / spec.id,
@@ -526,13 +527,14 @@ def _load_summary(pipeline_id: str, run_dir: Path) -> RunSummary:
                 case _:
                     pass
 
-    if status is None:
-        status = RunStatus.RUNNING if alive else RunStatus.FAILED
-
     return RunSummary(
         run_id=run_dir.name,
         pipeline_id=pipeline_id,
-        status=status,
+        status=(
+            status
+            if status is not None
+            else (RunStatus.RUNNING if alive else RunStatus.FAILED)
+        ),
         started_at=started_at,
         finished_at=finished_at,
         duration=duration,

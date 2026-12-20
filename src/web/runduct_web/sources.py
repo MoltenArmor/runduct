@@ -53,10 +53,13 @@ def fetch_pipelines(cfg: WebConfig) -> tuple[PipelineView, ...]:
     """Scan pipelines_dir via `runduct list --json`."""
     proc = _run_cmd((cfg.runduct_bin, "list", str(cfg.pipelines_dir), "--json"))
     if proc.returncode != 0:
-        msg = proc.stderr.strip() or f"runduct list exited with {proc.returncode}"
-        raise RuntimeError(msg)
-    raw = cast(list[PipelinePayload], cast(object, json.loads(proc.stdout)))
-    return tuple(PipelineView.from_json(item) for item in raw)
+        raise RuntimeError(
+            proc.stderr.strip() or f"runduct list exited with {proc.returncode}"
+        )
+    return tuple(
+        PipelineView.from_json(item)
+        for item in cast(list[PipelinePayload], cast(object, json.loads(proc.stdout)))
+    )
 
 
 class Systemd:
@@ -90,13 +93,13 @@ class Systemd:
             return UnitSnapshot(error=str(exc))
 
         if proc.returncode != 0:
-            err = proc.stderr.strip() or f"exit {proc.returncode}"
-            return UnitSnapshot(error=err)
+            return UnitSnapshot(error=proc.stderr.strip() or f"exit {proc.returncode}")
 
         unit_map: defaultdict[str, list[UnitState]] = defaultdict(list)
         if proc.stdout.strip():
-            raw = cast(list[UnitListEntry], cast(object, json.loads(proc.stdout)))
-            for entry in raw:
+            for entry in cast(
+                list[UnitListEntry], cast(object, json.loads(proc.stdout))
+            ):
                 state = UnitState.from_list_entry(entry)
                 if not state.is_busy:
                     continue
@@ -181,8 +184,9 @@ class Systemd:
         except OSError as exc:
             raise RuntimeError(str(exc)) from exc
         if proc.returncode != 0:
-            msg = proc.stderr.strip() or f"systemctl stop exited with {proc.returncode}"
-            raise RuntimeError(msg)
+            raise RuntimeError(
+                proc.stderr.strip() or f"systemctl stop exited with {proc.returncode}"
+            )
 
     @staticmethod
     def fetch_journal(
@@ -194,27 +198,31 @@ class Systemd:
         """Read pipeline logs from system journald via `journalctl --output=json`."""
         if not units:
             return JournalBatch(entries=(), cursor=cursor)
-        unit_args = tuple(arg for u in units for arg in ("-u", u))
-        cmd: tuple[str, ...] = (
-            "journalctl",
-            "--system",
-            "--no-pager",
-            "--output=json",
-            *unit_args,
-            *(
-                (f"--after-cursor={cursor}",)
-                if cursor is not None
-                else ("-n", str(lines))
-            ),
-        )
         try:
-            proc = _run_cmd(cmd)
+            proc = _run_cmd(
+                (
+                    "journalctl",
+                    "--system",
+                    "--no-pager",
+                    "--output=json",
+                    *(arg for u in units for arg in ("-u", u)),
+                    *(
+                        (f"--after-cursor={cursor}",)
+                        if cursor is not None
+                        else ("-n", str(lines))
+                    ),
+                )
+            )
         except OSError as exc:
             return JournalBatch(entries=(), cursor=cursor, error=str(exc))
 
         if proc.returncode != 0:
-            err = proc.stderr.strip() or f"journalctl exited with {proc.returncode}"
-            return JournalBatch(entries=(), cursor=cursor, error=err)
+            return JournalBatch(
+                entries=(),
+                cursor=cursor,
+                error=proc.stderr.strip()
+                or f"journalctl exited with {proc.returncode}",
+            )
 
         records = [
             cast(JournalRecord, cast(object, json.loads(line)))
@@ -262,16 +270,20 @@ def parse_env_pairs(
 
 def fetch_runs(cfg: WebConfig, pipeline_id: str) -> tuple[RunView, ...]:
     """List historical runs via `runduct runs <id> --json`."""
-    env = {**os.environ, "RUNDUCT_STATE": str(cfg.state_base / pipeline_id)}
     try:
-        proc = _run_cmd((cfg.runduct_bin, "runs", pipeline_id, "--json"), env=env)
+        proc = _run_cmd(
+            (cfg.runduct_bin, "runs", pipeline_id, "--json"),
+            env={**os.environ, "RUNDUCT_STATE": str(cfg.state_base / pipeline_id)},
+        )
     except OSError:
         return ()
     if proc.returncode != 0 or not proc.stdout.strip():
         return ()
 
-    raw = cast(list[RunPayload], cast(object, json.loads(proc.stdout)))
-    return tuple(RunView.from_json(item) for item in raw)
+    return tuple(
+        RunView.from_json(item)
+        for item in cast(list[RunPayload], cast(object, json.loads(proc.stdout)))
+    )
 
 
 def load_step_statuses(
@@ -280,9 +292,12 @@ def load_step_statuses(
     is_running: bool = True,
 ) -> Mapping[str, str]:
     """Read step statuses from a run's `events.jsonl` (best-effort)."""
-    events_path = run_dir / "events.jsonl"
     try:
-        lines = events_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = (
+            (run_dir / "events.jsonl")
+            .read_text(encoding="utf-8", errors="replace")
+            .splitlines()
+        )
     except OSError:
         return {}
 
@@ -310,6 +325,23 @@ def load_step_statuses(
             k: ("failed" if v == "running" else v) for k, v in step_to_status.items()
         }
     return step_to_status
+
+
+def load_run_env(run_dir: Path) -> Mapping[str, str]:
+    """Read recorded runtime env overrides from `<run_dir>/env.json` (best-effort)."""
+    try:
+        raw = cast(
+            object, json.loads((run_dir / "env.json").read_text(encoding="utf-8"))
+        )
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        k: v
+        for k, v in cast(dict[object, object], raw).items()
+        if isinstance(k, str) and isinstance(v, str)
+    }
 
 
 def _read_tail(path: Path, max_bytes: int) -> tuple[str, bool]:
@@ -342,8 +374,10 @@ def read_step_logs(
             errors.append(f"{stream_name}: {exc}")
             return None, False
 
-    stdout, stdout_trunc = read_stream("stdout")
-    stderr, stderr_trunc = read_stream("stderr")
+    (stdout, stdout_trunc), (stderr, stderr_trunc) = (
+        read_stream("stdout"),
+        read_stream("stderr"),
+    )
     return StepLogs(
         step=step,
         run_id=run_dir.name,

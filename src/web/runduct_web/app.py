@@ -37,6 +37,7 @@ from runduct_web.sources import (
     Systemd,
     fetch_pipelines,
     fetch_runs,
+    load_run_env,
     load_step_statuses,
     parse_env_pairs,
     read_step_logs,
@@ -60,8 +61,10 @@ def _get_query_param(request: Request, name: str) -> str | None:
 async def _read_env_pairs(
     request: Request,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    body = (await request.body()).decode("utf-8", errors="replace")
-    form = parse_qs(body, keep_blank_values=True)
+    form = parse_qs(
+        (await request.body()).decode("utf-8", errors="replace"),
+        keep_blank_values=True,
+    )
     return (
         tuple(keys) if (keys := form.get("env_key")) is not None else (),
         tuple(vals) if (vals := form.get("env_val")) is not None else (),
@@ -106,8 +109,7 @@ class _WebViews:
         pipeline_id: str,
     ) -> tuple[tuple[PipelineView, ...], PipelineView | None]:
         pipelines = fetch_pipelines(self.cfg)
-        id_to_pipeline = {p.id: p for p in pipelines}
-        return pipelines, id_to_pipeline.get(pipeline_id)
+        return pipelines, next((p for p in pipelines if p.id == pipeline_id), None)
 
     def resolve_step(
         self,
@@ -134,10 +136,9 @@ class _WebViews:
         runs, selected_run, step_to_status = self.fetch_run_snapshot(
             pipeline, cur_run_id=cur_run_id
         )
-        units = Systemd.fetch_units(pipelines)
         return StatusUpdate(
             pipeline=pipeline,
-            units=units,
+            units=Systemd.fetch_units(pipelines),
             runs=runs,
             selected_run_id=selected_run.run_id if selected_run is not None else None,
             cur_run_id=cur_run_id,
@@ -191,21 +192,6 @@ class _WebViews:
         runs, selected_run, step_to_status = self.fetch_run_snapshot(
             pipeline, cur_run_id=cur_run_id
         )
-
-        step_logs = (
-            read_step_logs(
-                selected_run.run_dir,
-                step_name,
-                step_to_status.get(step_name),
-            )
-            if (
-                step_name is not None
-                and step_name in pipeline.step_map
-                and selected_run is not None
-            )
-            else None
-        )
-
         return PipelineDetail(
             pipeline=pipeline,
             units=units,
@@ -213,8 +199,25 @@ class _WebViews:
             selected_run_id=selected_run.run_id if selected_run is not None else None,
             cur_run_id=cur_run_id,
             step_to_status=step_to_status,
-            step_logs=step_logs,
+            step_logs=(
+                read_step_logs(
+                    selected_run.run_dir,
+                    step_name,
+                    step_to_status.get(step_name),
+                )
+                if (
+                    step_name is not None
+                    and step_name in pipeline.step_map
+                    and selected_run is not None
+                )
+                else None
+            ),
             env_pairs=pipeline.default_env_pairs,
+            run_env=(
+                load_run_env(selected_run.run_dir)
+                if cur_run_id is not None and selected_run is not None
+                else {}
+            ),
         )
 
     def build_pipeline_page(
@@ -227,16 +230,15 @@ class _WebViews:
         units: UnitSnapshot | None = None,
     ) -> Page:
         snapshot = units if units is not None else Systemd.fetch_units(pipelines)
-        detail = self.build_pipeline_detail(
-            pipeline, snapshot, cur_run_id=cur_run_id, step_name=step_name
-        )
         return Page(
             UnitList(
                 pipelines=pipelines,
                 units=snapshot,
                 active_id=pipeline.id,
             ),
-            detail,
+            self.build_pipeline_detail(
+                pipeline, snapshot, cur_run_id=cur_run_id, step_name=step_name
+            ),
             title=f"{pipeline.id} — runduct",
         )
 
@@ -273,10 +275,9 @@ def create_app(cfg: WebConfig) -> LudicApp:
             _get_query_param(request, "active"),
             fetch_pipelines(cfg),
         )
-        units = Systemd.fetch_units(pipelines)
         return UnitList(
             pipelines=pipelines,
-            units=units,
+            units=Systemd.fetch_units(pipelines),
             active_id=active_id,
         )
 
@@ -435,15 +436,21 @@ def create_app(cfg: WebConfig) -> LudicApp:
             pipeline, cur_run_id=cur_run_id
         )
         if selected_run is None:
-            msg = (
-                f"Run {cur_run_id!r} not found for {pipeline.id}."
-                if cur_run_id is not None
-                else f"No recorded runs yet for {pipeline.id}."
+            return StepLogsPanel(
+                pipeline_id=pipeline.id,
+                message=(
+                    f"Run {cur_run_id!r} not found for {pipeline.id}."
+                    if cur_run_id is not None
+                    else f"No recorded runs yet for {pipeline.id}."
+                ),
             )
-            return StepLogsPanel(pipeline_id=pipeline.id, message=msg)
 
-        logs = read_step_logs(selected_run.run_dir, step, step_to_status.get(step))
-        return StepLogsPanel(pipeline_id=pipeline.id, step_logs=logs)
+        return StepLogsPanel(
+            pipeline_id=pipeline.id,
+            step_logs=read_step_logs(
+                selected_run.run_dir, step, step_to_status.get(step)
+            ),
+        )
 
     @app.get("/pipelines/{pipeline_id}/steps/{step}/script")
     def step_script(
@@ -483,18 +490,16 @@ def create_app(cfg: WebConfig) -> LudicApp:
         is_busy = bool(Systemd.fetch_units((pipeline,)).for_pipeline(pipeline.id))
         if _get_query_param(request, "poll") == "1":
             cursor = _get_query_param(request, "cursor")
-            batch = Systemd.fetch_journal(pipeline.journal_units, cursor=cursor)
             return JournalPollResult(
                 pipeline_id=pipeline.id,
-                batch=batch,
+                batch=Systemd.fetch_journal(pipeline.journal_units, cursor=cursor),
                 is_busy=is_busy,
                 had_cursor=cursor is not None,
             )
 
-        batch = Systemd.fetch_journal(pipeline.journal_units)
         return JournalPanel(
             pipeline_id=pipeline.id,
-            batch=batch,
+            batch=Systemd.fetch_journal(pipeline.journal_units),
             is_busy=is_busy,
         )
 
@@ -545,12 +550,17 @@ def main() -> None:
     if not pipelines_dir.is_dir():
         raise FileNotFoundError(f"Pipelines directory not found: {pipelines_dir}")
 
-    cfg = WebConfig(
-        pipelines_dir=pipelines_dir,
-        runduct_bin=args.runduct_bin,
-        state_base=Path(args.state_base).expanduser().resolve(),
+    uvicorn.run(
+        create_app(
+            WebConfig(
+                pipelines_dir=pipelines_dir,
+                runduct_bin=args.runduct_bin,
+                state_base=Path(args.state_base).expanduser().resolve(),
+            )
+        ),
+        host=args.host,
+        port=args.port,
     )
-    uvicorn.run(create_app(cfg), host=args.host, port=args.port)
 
 
 if __name__ == "__main__":
