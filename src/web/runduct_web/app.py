@@ -86,13 +86,18 @@ class _WebViews:
         self,
         pipeline: PipelineView,
         *,
-        cur_run_id: str | None = None,
+        run_id: str | None = None,
+        select_latest: bool = False,
     ) -> tuple[tuple[RunView, ...], RunView | None, Mapping[str, str]]:
         runs = fetch_runs(self.cfg, pipeline.id)
         selected_run = (
-            next((r for r in runs if r.run_id == cur_run_id), None)
-            if cur_run_id is not None
-            else (runs[0] if runs else None)
+            runs[0]
+            if select_latest and runs
+            else (
+                next((r for r in runs if r.run_id == run_id), None)
+                if run_id is not None
+                else None
+            )
         )
         step_to_status = (
             load_step_statuses(
@@ -128,20 +133,20 @@ class _WebViews:
         pipelines: tuple[PipelineView, ...],
         pipeline: PipelineView,
         *,
-        cur_run_id: str | None = None,
+        run_id: str | None = None,
+        select_latest: bool = False,
         action_error: str | None = None,
         wake_journal: bool = False,
         reset_step_logs: bool = False,
     ) -> StatusUpdate:
         runs, selected_run, step_to_status = self.fetch_run_snapshot(
-            pipeline, cur_run_id=cur_run_id
+            pipeline, run_id=run_id, select_latest=select_latest
         )
         return StatusUpdate(
             pipeline=pipeline,
             units=Systemd.fetch_units(pipelines),
             runs=runs,
-            selected_run_id=selected_run.run_id if selected_run is not None else None,
-            cur_run_id=cur_run_id,
+            run_id=selected_run.run_id if selected_run is not None else None,
             step_to_status=step_to_status,
             pipelines=pipelines,
             action_error=action_error,
@@ -157,11 +162,14 @@ class _WebViews:
         *,
         step: str | None = None,
         resume: str | None = None,
+        run_id: str | None = None,
     ) -> StatusUpdate:
         try:
             override_env = parse_env_pairs(*raw_env)
         except ValueError as exc:
-            return self.build_status_update(pipelines, pipeline, action_error=str(exc))
+            return self.build_status_update(
+                pipelines, pipeline, run_id=run_id, action_error=str(exc)
+            )
 
         try:
             Systemd.start_run(
@@ -172,11 +180,14 @@ class _WebViews:
                 override_env=override_env or None,
             )
         except RuntimeError as exc:
-            return self.build_status_update(pipelines, pipeline, action_error=str(exc))
+            return self.build_status_update(
+                pipelines, pipeline, run_id=run_id, action_error=str(exc)
+            )
 
         return self.build_status_update(
             pipelines,
             pipeline,
+            select_latest=True,
             wake_journal=True,
             reset_step_logs=True,
         )
@@ -186,18 +197,17 @@ class _WebViews:
         pipeline: PipelineView,
         units: UnitSnapshot,
         *,
-        cur_run_id: str | None = None,
+        run_id: str | None = None,
         step_name: str | None = None,
     ) -> PipelineDetail:
         runs, selected_run, step_to_status = self.fetch_run_snapshot(
-            pipeline, cur_run_id=cur_run_id
+            pipeline, run_id=run_id
         )
         return PipelineDetail(
             pipeline=pipeline,
             units=units,
             runs=runs,
-            selected_run_id=selected_run.run_id if selected_run is not None else None,
-            cur_run_id=cur_run_id,
+            run_id=selected_run.run_id if selected_run is not None else None,
             step_to_status=step_to_status,
             step_logs=(
                 read_step_logs(
@@ -214,9 +224,7 @@ class _WebViews:
             ),
             env_pairs=pipeline.default_env_pairs,
             run_env=(
-                load_run_env(selected_run.run_dir)
-                if cur_run_id is not None and selected_run is not None
-                else {}
+                load_run_env(selected_run.run_dir) if selected_run is not None else {}
             ),
         )
 
@@ -225,7 +233,7 @@ class _WebViews:
         pipelines: tuple[PipelineView, ...],
         pipeline: PipelineView,
         *,
-        cur_run_id: str | None = None,
+        run_id: str | None = None,
         step_name: str | None = None,
         units: UnitSnapshot | None = None,
     ) -> Page:
@@ -237,7 +245,7 @@ class _WebViews:
                 active_id=pipeline.id,
             ),
             self.build_pipeline_detail(
-                pipeline, snapshot, cur_run_id=cur_run_id, step_name=step_name
+                pipeline, snapshot, run_id=run_id, step_name=step_name
             ),
             title=f"{pipeline.id} — runduct",
         )
@@ -245,8 +253,7 @@ class _WebViews:
 
 def create_app(cfg: WebConfig) -> LudicApp:
     """Build a stateless LudicApp bound to a fixed pipelines directory."""
-    app = LudicApp()
-    views = _WebViews(cfg)
+    app, views = LudicApp(), _WebViews(cfg)
 
     @app.get("/")
     def index() -> Page:
@@ -298,7 +305,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
 
-        cur_run_id, step_name = (
+        run_id, step_name = (
             _get_query_param(request, "run_id"),
             _get_query_param(request, "step"),
         )
@@ -306,11 +313,11 @@ def create_app(cfg: WebConfig) -> LudicApp:
             return views.build_pipeline_detail(
                 pipeline,
                 Systemd.fetch_units((pipeline,)),
-                cur_run_id=cur_run_id,
+                run_id=run_id,
                 step_name=step_name,
             )
         return views.build_pipeline_page(
-            pipelines, pipeline, cur_run_id=cur_run_id, step_name=step_name
+            pipelines, pipeline, run_id=run_id, step_name=step_name
         )
 
     @app.get("/pipelines/{pipeline_id}/status")
@@ -324,7 +331,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         return views.build_status_update(
             pipelines,
             pipeline,
-            cur_run_id=_get_query_param(request, "run_id"),
+            run_id=_get_query_param(request, "run_id"),
         )
 
     @app.post("/pipelines/{pipeline_id}/start")
@@ -335,7 +342,12 @@ def create_app(cfg: WebConfig) -> LudicApp:
         pipelines, pipeline = views.fetch_pipeline(pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
-        return views.dispatch_start(pipelines, pipeline, await _read_env_pairs(request))
+        return views.dispatch_start(
+            pipelines,
+            pipeline,
+            await _read_env_pairs(request),
+            run_id=_get_query_param(request, "run_id"),
+        )
 
     @app.post("/pipelines/{pipeline_id}/stop")
     def pipeline_stop(
@@ -346,6 +358,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
 
+        run_id = _get_query_param(request, "run_id")
         if (unit := _get_query_param(request, "unit")) is not None:
             if not pipeline.matches_unit(unit):
                 return LudicResponse(
@@ -365,11 +378,14 @@ def create_app(cfg: WebConfig) -> LudicApp:
         try:
             Systemd.stop_units(targets)
         except RuntimeError as exc:
-            return views.build_status_update(pipelines, pipeline, action_error=str(exc))
+            return views.build_status_update(
+                pipelines, pipeline, run_id=run_id, action_error=str(exc)
+            )
 
         return views.build_status_update(
             pipelines,
             pipeline,
+            run_id=run_id,
             wake_journal=bool(targets),
         )
 
@@ -393,11 +409,8 @@ def create_app(cfg: WebConfig) -> LudicApp:
                 status_code=400,
             )
 
-        resume = (
-            _get_query_param(request, "run_id")
-            if pipeline.kind is PipelineKind.ARTIFACT
-            else None
-        )
+        run_id = _get_query_param(request, "run_id")
+        resume = run_id if pipeline.kind is PipelineKind.ARTIFACT else None
         if (
             pipeline.kind is PipelineKind.ARTIFACT
             and step_view.inputs
@@ -415,6 +428,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
             await _read_env_pairs(request),
             step=step,
             resume=resume,
+            run_id=run_id,
         )
 
     @app.get("/pipelines/{pipeline_id}/steps/{step}/logs")
@@ -431,19 +445,18 @@ def create_app(cfg: WebConfig) -> LudicApp:
             return resolved
         _, pipeline, _ = resolved
 
-        cur_run_id = _get_query_param(request, "run_id")
-        _, selected_run, step_to_status = views.fetch_run_snapshot(
-            pipeline, cur_run_id=cur_run_id
+        run_id = _get_query_param(request, "run_id")
+        runs, selected_run, step_to_status = views.fetch_run_snapshot(
+            pipeline, run_id=run_id
         )
         if selected_run is None:
-            return StepLogsPanel(
-                pipeline_id=pipeline.id,
-                message=(
-                    f"Run {cur_run_id!r} not found for {pipeline.id}."
-                    if cur_run_id is not None
-                    else f"No recorded runs yet for {pipeline.id}."
-                ),
-            )
+            if run_id is not None:
+                msg = f"Run {run_id!r} not found for {pipeline.id}."
+            elif runs:
+                msg = "Select a run above to inspect step logs."
+            else:
+                msg = f"No recorded runs yet for {pipeline.id}."
+            return StepLogsPanel(pipeline_id=pipeline.id, message=msg)
 
         return StepLogsPanel(
             pipeline_id=pipeline.id,

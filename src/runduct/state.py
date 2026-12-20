@@ -275,9 +275,7 @@ def prune_runs(
     state_root: Path | None = None,
 ) -> tuple[str, ...]:
     """Prune old finished runs for a pipeline, returning removed run IDs."""
-    return _prune_runs_dir(
-        resolve_state_root(state_root) / "runs" / pipeline_id, keep
-    )
+    return _prune_runs_dir(resolve_state_root(state_root) / "runs" / pipeline_id, keep)
 
 
 def is_run_alive(run_dir: Path) -> bool:

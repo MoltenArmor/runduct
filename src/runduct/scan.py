@@ -304,9 +304,7 @@ def _build_steps(
     steps = tuple(build_step(*item) for item in scanned)
     if kind is PipelineKind.STREAM and (
         unconsumed := {
-            PortRef(name, out)
-            for name, outs in step_to_outputs.items()
-            for out in outs
+            PortRef(name, out) for name, outs in step_to_outputs.items() for out in outs
         }
         - consumed_streams
     ):
