@@ -23,7 +23,7 @@ ConditionPathIsDirectory=/<path-to>/pipelines/%i
 [Service]
 Type=oneshot
 User=runduct
-ExecStart=/<path-to>/runduct run /<path-to>/pipelines/%i
+ExecStart=/<path-to>/runduct run --no-capture /<path-to>/pipelines/%i
 
 # Isolated per-pipeline persistent state/cache (supports --resume & RUNDUCT_CACHE_DIR)
 StateDirectory=runduct/%i

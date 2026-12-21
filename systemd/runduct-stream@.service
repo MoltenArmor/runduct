@@ -18,7 +18,7 @@ ConditionPathIsDirectory=/<path-to>/pipelines/%i
 [Service]
 Type=notify
 User=runduct
-ExecStart=/<path-to>/runduct run /<path-to>/pipelines/%i
+ExecStart=/<path-to>/runduct run --no-capture /<path-to>/pipelines/%i
 Restart=on-failure
 RestartSec=5s
 

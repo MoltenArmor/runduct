@@ -12,7 +12,7 @@ import threading
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from typing import IO, Self
 
@@ -255,7 +255,7 @@ def wait_proc(
     proc: subprocess.Popen[bytes],
     timeout: float | None,
 ) -> tuple[StepStatus, int | None]:
-    """Wait for a step process group, killing it on timeout."""
+    """Wait for a step process group, killing the whole group on timeout."""
     try:
         rc = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -301,6 +301,7 @@ def run_step(
     sink: EventSink,
     *,
     ctrl: RunCtrl,
+    capture: bool = True,
     override_env: Mapping[str, str] | None = None,
     extra_env: Mapping[str, str] | None = None,
     before_attempt: Callable[[int], None] | None = None,
@@ -329,13 +330,17 @@ def run_step(
         sink.emit(Event.STEP_STARTED, step=step.name, attempt=attempt)
 
         mode = "wb" if attempt == 1 else "ab"
-        with open(stdout_file, mode) as out_fp, open(stderr_file, mode) as err_fp:
+        with ExitStack() as stack:
             proc = subprocess.Popen(
                 [str(step.entry)],
                 cwd=work_dir,
                 env=env,
-                stdout=out_fp,
-                stderr=err_fp,
+                stdout=(
+                    stack.enter_context(open(stdout_file, mode)) if capture else None
+                ),
+                stderr=(
+                    stack.enter_context(open(stderr_file, mode)) if capture else None
+                ),
                 start_new_session=True,
             )
             with ctrl.track(proc):
@@ -465,11 +470,14 @@ def execute_run(
     body: Callable[[EventSink, RunCtrl], tuple[StepResult, ...]],
     *,
     json_stream: bool = False,
+    capture: bool = True,
     step: str | None = None,
     resume_from: str | None = None,
     override_env: Mapping[str, str] | None = None,
 ) -> RunResult:
     """Shared run lifecycle: emit RUN_STARTED, invoke executor body, emit RUN_FINISHED."""
+    if json_stream and not capture:
+        raise ValueError("--no-capture and --json are mutually exclusive")
     t0, ctrl = time.monotonic(), RunCtrl()
 
     if override_env:

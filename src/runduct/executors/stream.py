@@ -98,6 +98,7 @@ def run_stream(
     state_root: Path | None = None,
     cache_root: Path | None = None,
     json_stream: bool = False,
+    capture: bool = True,
     override_env: Mapping[str, str] | None = None,
 ) -> RunResult:
     if spec.kind is not PipelineKind.STREAM:
@@ -140,12 +141,20 @@ def run_stream(
                             stdout=(
                                 w_fd
                                 if (w_fd := step_to_stdout.get(step.name)) is not None
-                                else stack.enter_context(
-                                    open(layout.stdout_file(step.name), "wb")
+                                else (
+                                    stack.enter_context(
+                                        open(layout.stdout_file(step.name), "wb")
+                                    )
+                                    if capture
+                                    else None
                                 )
                             ),
-                            stderr=stack.enter_context(
-                                open(layout.stderr_file(step.name), "wb")
+                            stderr=(
+                                stack.enter_context(
+                                    open(layout.stderr_file(step.name), "wb")
+                                )
+                                if capture
+                                else None
                             ),
                             start_new_session=True,
                         )
@@ -192,5 +201,6 @@ def run_stream(
             layout,
             body,
             json_stream=json_stream,
+            capture=capture,
             override_env=override_env,
         )

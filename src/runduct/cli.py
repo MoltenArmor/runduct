@@ -143,11 +143,18 @@ def main() -> None:
 
     s = sub.add_parser("run", help="Run a pipeline")
     s.add_argument("pipeline_dir", help="Path to pipeline directory")
-    s.add_argument(
+    out = s.add_mutually_exclusive_group()
+    out.add_argument(
         "--json",
         action="store_true",
         help="Stream JSONL events to stdout in real time",
     )
+    out.add_argument(
+        "--no-capture",
+        action="store_true",
+        help="Let step stdout/stderr inherit parent stdio instead of writing log files",
+    )
+    del out
     s.add_argument(
         "--resume",
         metavar="RUN_ID",
@@ -219,6 +226,7 @@ def main() -> None:
                     status = run_simple(
                         spec,
                         json_stream=args.json,
+                        capture=not args.no_capture,
                         step=step,
                         override_env=override_env,
                     ).status
@@ -226,6 +234,7 @@ def main() -> None:
                     status = run_artifact(
                         spec,
                         json_stream=args.json,
+                        capture=not args.no_capture,
                         resume_from=resume,
                         step=step,
                         override_env=override_env,
@@ -238,6 +247,7 @@ def main() -> None:
                     status = run_stream(
                         spec,
                         json_stream=args.json,
+                        capture=not args.no_capture,
                         override_env=override_env,
                     ).status
             if status is not RunStatus.SUCCEEDED:

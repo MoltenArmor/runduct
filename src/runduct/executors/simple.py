@@ -27,6 +27,7 @@ def run_simple(
     state_root: Path | None = None,
     cache_root: Path | None = None,
     json_stream: bool = False,
+    capture: bool = True,
     step: str | None = None,
     override_env: Mapping[str, str] | None = None,
 ) -> RunResult:
@@ -47,13 +48,20 @@ def run_simple(
                         layout,
                         sink,
                         ctrl=ctrl,
+                        capture=capture,
                         override_env=override_env,
                     ),
                 )
             return schedule(
                 spec,
                 lambda s: run_step(
-                    s, spec, layout, sink, ctrl=ctrl, override_env=override_env
+                    s,
+                    spec,
+                    layout,
+                    sink,
+                    ctrl=ctrl,
+                    capture=capture,
+                    override_env=override_env,
                 ),
                 layout,
                 sink,
@@ -66,6 +74,7 @@ def run_simple(
                 layout,
                 body,
                 json_stream=json_stream,
+                capture=capture,
                 step=step,
                 override_env=override_env,
             )
