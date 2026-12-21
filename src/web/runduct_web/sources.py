@@ -340,7 +340,7 @@ def load_run_env(run_dir: Path) -> Mapping[str, str]:
         raw = cast(
             object, json.loads((run_dir / "env.json").read_text(encoding="utf-8"))
         )
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return {}
     if not isinstance(raw, dict):
         return {}

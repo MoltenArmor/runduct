@@ -486,15 +486,17 @@ def execute_run(
             fp.write("\n")
 
     with _trap_sigterm(ctrl), EventSink(layout, json_stream=json_stream) as sink:
-        started_fields: dict[str, JSON] = {
-            "pipeline_id": spec.id,
-            "kind": str(spec.kind),
-            "run_dir": str(layout.run_dir),
-            **({"resume_from": resume_from} if resume_from is not None else {}),
-            **({"step": step} if step is not None else {}),
-            **({"env_keys": [*sorted(override_env)]} if override_env else {}),
-        }
-        sink.emit(Event.RUN_STARTED, **started_fields)
+        sink.emit(
+            Event.RUN_STARTED,
+            **{
+                "pipeline_id": spec.id,
+                "kind": str(spec.kind),
+                "run_dir": str(layout.run_dir),
+                **({"resume_from": resume_from} if resume_from is not None else {}),
+                **({"step": step} if step is not None else {}),
+                **({"env_keys": [*sorted(override_env)]} if override_env else {}),
+            },
+        )
 
         _sd_notify(f"READY=1\nSTATUS=run_id={layout.run_id}")
 
