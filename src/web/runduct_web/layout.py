@@ -45,8 +45,9 @@ class _Slot:
 class TopologyLayout:
     """Topological stages of a pipeline DAG with symmetric pure-ASCII rendering."""
 
-    SLOT_STEP: ClassVar[int] = 4
+    SLOT_STEP: ClassVar[int] = 8
     LABEL_GAP: ClassVar[int] = 2
+    ROW_GAP: ClassVar[int] = 1
 
     layers: tuple[tuple[StepView, ...], ...]
 
@@ -152,6 +153,12 @@ class TopologyLayout:
                     axes[c] |= _Axis.HORIZ
         return "".join(a.to_glyph() for a in axes).rstrip()
 
+    @staticmethod
+    def _format_rails(cols: set[int], graph_width: int) -> str:
+        return "".join(
+            _Glyph.VERT if c in cols else _Glyph.EMPTY for c in range(graph_width)
+        ).rstrip()
+
     def to_ascii(self) -> str:
         """Render the DAG as a pure-ASCII symmetric-fork vertical graph."""
         if not self.layers:
@@ -169,9 +176,10 @@ class TopologyLayout:
                 {src for src, _ in transitions[idx]} if has_next else set(),
                 {col_map[dst] for _, dst in transitions[idx - 1]} if idx > 0 else set(),
             )
-            for slot, col in col_map.items():
-                if slot.is_virtual:
-                    continue
+            real_slots = [
+                (slot, col) for slot, col in col_map.items() if not slot.is_virtual
+            ]
+            for pos, (slot, col) in enumerate(real_slots):
                 lines.append(
                     "".join(
                         _Glyph.NODE
@@ -185,15 +193,33 @@ class TopologyLayout:
                     active_cols.add(col)
                 else:
                     active_cols.discard(col)
+                if self.ROW_GAP and pos < len(real_slots) - 1:
+                    lines.extend(
+                        [self._format_rails(active_cols, graph_width)] * self.ROW_GAP
+                    )
 
             if has_next:
-                lines.append(
-                    self._format_transition(
-                        transitions[idx],
-                        col_map,
-                        col_maps[idx + 1],
-                        graph_width,
-                    )
+                trans = self._format_transition(
+                    transitions[idx],
+                    col_map,
+                    col_maps[idx + 1],
+                    graph_width,
                 )
+                if _Glyph.HORIZ in trans or _Glyph.JOINT in trans:
+                    if self.ROW_GAP:
+                        lines.extend(
+                            [self._format_rails(active_cols, graph_width)]
+                            * self.ROW_GAP
+                        )
+                    lines.append(trans)
+                    if self.ROW_GAP:
+                        next_in = {
+                            col_maps[idx + 1][dst] for _, dst in transitions[idx]
+                        }
+                        lines.extend(
+                            [self._format_rails(next_in, graph_width)] * self.ROW_GAP
+                        )
+                else:
+                    lines.extend([trans] * (self.ROW_GAP + 1))
 
         return "\n".join(lines)
