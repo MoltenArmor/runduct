@@ -1,0 +1,55 @@
+description: Complex 24-node stress-test DAG for ASCII topology rendering
+max_workers: 8
+
+steps:
+  00_donothing: {}
+  00_donothing_a: {}
+  00_donothing_b: {}
+
+  01_donothing1:
+    needs: [00_donothing]
+  01_donothing2:
+    needs: [00_donothing, 00_donothing_a]
+  01_donothing3:
+    needs: [00_donothing_a]
+  01_donothing4:
+    needs: [00_donothing_a, 00_donothing_b]
+  01_donothing5:
+    needs: [00_donothing_b]
+
+  02_donothing1:
+    needs: [01_donothing1, 01_donothing3]
+  02_donothing2:
+    needs: [01_donothing1, 01_donothing2]
+  02_donothing3:
+    needs: [00_donothing, 01_donothing2, 01_donothing4]
+  02_donothing4:
+    needs: [01_donothing3, 01_donothing5]
+  02_donothing5:
+    needs: [01_donothing4, 01_donothing5]
+
+  03_donothing1:
+    needs: [02_donothing1, 02_donothing2]
+  03_donothing2:
+    needs: [01_donothing1, 02_donothing2, 02_donothing4]
+  03_donothing3:
+    needs: [02_donothing3, 02_donothing5]
+  03_donothing4:
+    needs: [00_donothing_b, 02_donothing4, 02_donothing5]
+
+  04_donothing1:
+    needs: [03_donothing1, 03_donothing2]
+  04_donothing2:
+    needs: [02_donothing1, 03_donothing2, 03_donothing3]
+  04_donothing3:
+    needs: [03_donothing3, 03_donothing4]
+  04_donothing_leaf:
+    needs: [01_donothing5, 03_donothing4]
+
+  05_donothing1:
+    needs: [00_donothing, 04_donothing1, 04_donothing2]
+  05_donothing2:
+    needs: [04_donothing2, 04_donothing3]
+
+  06_donothing:
+    needs: [04_donothing1, 05_donothing1, 05_donothing2]
