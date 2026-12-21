@@ -144,18 +144,23 @@ class UnitList(Component[NoChildren, UnitListAttrs]):
             self.attrs["units"],
             self.attrs.get("active_id"),
         )
-        items = tuple(
-            NavItem(
-                f"{p.id} [{_format_unit_badge(p, units)}]",
-                to=f"/pipelines/{_url_id(p.id)}",
-                active=(p.id == active_id),
-            )
-            for p in pipelines
-        )
         box = Box(
             Stack(
                 H3("Pipelines"),
-                Navigation(*items) if items else Paragraph("No pipelines found."),
+                (
+                    Navigation(
+                        *(
+                            NavItem(
+                                f"{p.id} [{_format_unit_badge(p, units)}]",
+                                to=f"/pipelines/{_url_id(p.id)}",
+                                active=(p.id == active_id),
+                            )
+                            for p in pipelines
+                        )
+                    )
+                    if pipelines
+                    else Paragraph("No pipelines found.")
+                ),
                 classes=["small"],
             ),
             id="unit-list",

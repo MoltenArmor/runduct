@@ -14,7 +14,7 @@ def layer_steps(steps: tuple[StepView, ...]) -> tuple[tuple[StepView, ...], ...]
 
     layers: list[tuple[StepView, ...]] = []
     while sorter.is_active():
-        ready = tuple(sorted(sorter.get_ready()))
+        ready = sorted(sorter.get_ready())
         layers.append(tuple(name_to_step[n] for n in ready))
         sorter.done(*ready)
     return tuple(layers)

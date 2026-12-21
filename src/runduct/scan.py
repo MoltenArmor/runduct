@@ -204,8 +204,8 @@ def _build_steps(
             for idx, (name, step_dir, entry) in enumerate(scanned)
         )
 
-    known = frozenset(name for name, _, _ in scanned)
-    if unknown := set(raw_steps) - known:
+    known = {name for name, _, _ in scanned}
+    if unknown := raw_steps.keys() - known:
         raise ValueError(f"pipeline.yaml references unknown steps: {sorted(unknown)}")
 
     # Pre-collect declared output ports to validate downstream input references.
@@ -267,7 +267,7 @@ def _build_steps(
                 consumed_streams.add(ref)
 
         explicit_needs = (
-            tuple(raw_needs) if (raw_needs := sc.get("needs")) is not None else ()
+            raw_needs if (raw_needs := sc.get("needs")) is not None else ()
         )
         if kind is PipelineKind.STREAM and explicit_needs:
             raise ValueError(
