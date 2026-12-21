@@ -11,6 +11,7 @@ from ludic.catalog.buttons import (
     ButtonDanger,
     ButtonInfo,
     ButtonPrimary,
+    ButtonSecondary,
     ButtonSuccess,
     ButtonWarning,
 )
@@ -44,7 +45,7 @@ from ludic.html import (
 from ludic.styles.types import CSSProperties
 from ludic.types import AnyChildren, NoChildren
 
-from runduct_web.layout import layer_steps
+from runduct_web.layout import TopologyLayout
 from runduct_web.models import (
     JournalBatch,
     PipelineKind,
@@ -62,6 +63,11 @@ def _url_id(pipeline_id: str) -> str:
     return quote(pipeline_id, safe="@-._~")
 
 
+def _qs(**params: str | None) -> str:
+    filtered = {k: v for k, v in params.items() if v is not None}
+    return f"?{urlencode(filtered)}" if filtered else ""
+
+
 def _format_conf_key(key: str) -> str:
     return key.replace("_", " ").capitalize()
 
@@ -70,7 +76,9 @@ def _format_timeout(timeout: float) -> str:
     return f"{int(timeout)}s" if timeout.is_integer() else f"{timeout}s"
 
 
-def _status_button_cls(status: str | None) -> type[Button]:
+def _status_button_cls(status: str | None, *, selected: bool = False) -> type[Button]:
+    if selected:
+        return ButtonSecondary
     match status:
         case "succeeded":
             return ButtonSuccess
@@ -164,11 +172,7 @@ class UnitList(Component[NoChildren, UnitListAttrs]):
                 classes=["small"],
             ),
             id="unit-list",
-            hx_get=(
-                f"/partials/units?{urlencode({'active': active_id})}"
-                if active_id is not None
-                else "/partials/units"
-            ),
+            hx_get=f"/partials/units{_qs(active=active_id)}",
             hx_trigger="every 5s",
             hx_swap="outerHTML",
         )
@@ -187,31 +191,28 @@ class PipelineHeader(Component[NoChildren, PipelineHeaderAttrs]):
     @override
     def render(self) -> header:
         pipeline_id = self.attrs["pipeline_id"]
-        pid, qs = (
-            _url_id(pipeline_id),
-            f"?{urlencode({'run_id': run_id})}"
-            if (run_id := self.attrs.get("run_id")) is not None
-            else "",
-        )
+        pid, qs = _url_id(pipeline_id), _qs(run_id=self.attrs.get("run_id"))
         bar = header(
             H2(pipeline_id, classes=["no-block-margin"]),
             Cluster(
                 ButtonPrimary(
                     "Start",
                     hx_post=f"/pipelines/{pid}/start{qs}",
-                    hx_include="#env-form",
+                    hx_include="#env-form, #step-logs [name=step]",
                     hx_target="#pipeline-status",
                     hx_swap="outerHTML",
                 ),
                 ButtonDanger(
                     "Stop All",
                     hx_post=f"/pipelines/{pid}/stop{qs}",
+                    hx_include="#step-logs [name=step]",
                     hx_target="#pipeline-status",
                     hx_swap="outerHTML",
                 ),
                 Button(
                     "Refresh",
                     hx_get=f"/pipelines/{pid}/status{qs}",
+                    hx_include="#step-logs [name=step]",
                     hx_target="#pipeline-status",
                     hx_swap="outerHTML",
                 ),
@@ -293,7 +294,8 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
                                 ButtonDanger(
                                     "Stop",
                                     classes=["small"],
-                                    hx_post=f"/pipelines/{pid}/stop?{urlencode({'unit': u.unit, **({'run_id': run_id} if run_id is not None else {})})}",
+                                    hx_post=f"/pipelines/{pid}/stop{_qs(unit=u.unit, run_id=run_id)}",
+                                    hx_include="#step-logs [name=step]",
                                     hx_target="#pipeline-status",
                                     hx_swap="outerHTML",
                                 ),
@@ -320,11 +322,8 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
 
         panel = Stack(*children, id="pipeline-status", classes=["small"])
         if active_units or self.attrs["has_running_run"]:
-            panel.attrs["hx_get"] = (
-                f"/pipelines/{pid}/status?{urlencode({'run_id': run_id})}"
-                if run_id is not None
-                else f"/pipelines/{pid}/status"
-            )
+            panel.attrs["hx_get"] = f"/pipelines/{pid}/status{_qs(run_id=run_id)}"
+            panel.attrs["hx_include"] = "#step-logs [name=step]"
             panel.attrs["hx_trigger"] = "every 2s"
             panel.attrs["hx_swap"] = "outerHTML"
         return panel
@@ -589,32 +588,69 @@ class StepConfDialog(Component[NoChildren, Attrs]):
         )
 
 
+class PipelineTopoContentAttrs(Attrs):
+    pipeline: PipelineView
+
+
+class PipelineTopoContent(Component[NoChildren, PipelineTopoContentAttrs]):
+    @override
+    def render(self) -> Stack:
+        pipeline = self.attrs["pipeline"]
+        return Stack(
+            Paragraph(Code(pipeline.id)),
+            CodeBlock(
+                TopologyLayout.from_steps(pipeline.steps).to_ascii() or "(empty)",
+                label="topology",
+                copy_button=True,
+                remove_whitespaces=False,
+            ),
+            classes=["small"],
+        )
+
+
+class PipelineTopoDialog(Component[NoChildren, Attrs]):
+    """Native HTML popover dialog displaying a pipeline's static ASCII topology."""
+
+    @override
+    def render(self) -> PopoverDialog:
+        return PopoverDialog(
+            div(Paragraph("Loading..."), id="pipeline-topo-body"),
+            dialog_id="pipeline-topo-dialog",
+            title="Pipeline Topology",
+            style={
+                "min-inline-size": "min(85vw, 48ch)",
+                "max-inline-size": "min(90vw, 100ch)",
+                "max-block-size": "85vh",
+                "overflow": "auto",
+            },
+        )
+
+
 class StepCardAttrs(Attrs):
     pipeline_id: str
     pipeline_kind: PipelineKind
     step: StepView
     status: NotRequired[str | None]
     run_id: NotRequired[str | None]
+    selected: NotRequired[bool]
 
 
 class StepCard(Component[NoChildren, StepCardAttrs]):
     @override
     def render(self) -> Box:
-        step, status = self.attrs["step"], self.attrs.get("status")
-        pid, sname, btn_cls, qs = (
-            _url_id(self.attrs["pipeline_id"]),
-            _url_id(step.name),
-            _status_button_cls(status),
-            f"?{urlencode({'run_id': run_id})}"
-            if (run_id := self.attrs.get("run_id")) is not None
-            else "",
+        step, status, run_id, selected = (
+            self.attrs["step"],
+            self.attrs.get("status"),
+            self.attrs.get("run_id"),
+            bool(self.attrs.get("selected")),
         )
+        pid, sname = _url_id(self.attrs["pipeline_id"]), _url_id(step.name)
 
         buttons: list[AnyChildren] = [
-            btn_cls(
+            _status_button_cls(status, selected=selected)(
                 f"{step.name} ({status})" if status is not None else step.name,
                 classes=["small"],
-                hx_get=f"/pipelines/{pid}/steps/{sname}/logs{qs}",
+                hx_get=f"/pipelines/{pid}/step-logs{_qs(run_id=run_id, step=None if selected else step.name)}",
                 hx_target="#step-logs",
                 hx_swap="outerHTML",
             ),
@@ -644,8 +680,8 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
                 Button(
                     "Run",
                     classes=["small"],
-                    hx_post=f"/pipelines/{pid}/steps/{sname}/run{qs}",
-                    hx_include="#env-form",
+                    hx_post=f"/pipelines/{pid}/steps/{sname}/run{_qs(run_id=run_id)}",
+                    hx_include="#env-form, #step-logs [name=step]",
                     hx_target="#pipeline-status",
                     hx_swap="outerHTML",
                 )
@@ -680,37 +716,46 @@ class TopologyPanelAttrs(Attrs):
     runs: tuple[RunView, ...]
     run_id: NotRequired[str | None]
     step_to_status: Mapping[str, str]
+    selected_step: NotRequired[str | None]
     oob: NotRequired[bool]
 
 
 class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
     @override
     def render(self) -> Stack:
-        pipeline, runs, run_id, step_to_status = (
+        pipeline, runs, run_id, step_to_status, selected_step = (
             self.attrs["pipeline"],
             self.attrs["runs"],
             self.attrs.get("run_id"),
             self.attrs["step_to_status"],
+            self.attrs.get("selected_step"),
         )
         pid = _url_id(pipeline.id)
 
-        children: list[AnyChildren] = [H3("Steps")]
+        children: list[AnyChildren] = [
+            div(
+                H3("Steps"),
+                Button(
+                    "Topology",
+                    type="button",
+                    classes=["small"],
+                    popovertarget="pipeline-topo-dialog",
+                    popovertargetaction="show",
+                    hx_get=f"/pipelines/{pid}/topology",
+                    hx_target="#pipeline-topo-body",
+                    hx_swap="innerHTML",
+                ),
+                classes=["cluster", "align-center", "small"],
+            )
+        ]
         if runs:
             children.append(
                 div(
                     *(
-                        (
-                            ButtonPrimary
-                            if r.run_id == run_id
-                            else _status_button_cls(r.status)
-                        )(
+                        _status_button_cls(r.status, selected=(r.run_id == run_id))(
                             f"{r.run_id} [{r.status}]",
                             classes=["small"],
-                            hx_get=(
-                                f"/pipelines/{pid}"
-                                if r.run_id == run_id
-                                else f"/pipelines/{pid}?{urlencode({'run_id': r.run_id})}"
-                            ),
+                            hx_get=f"/pipelines/{pid}{_qs(run_id=None if r.run_id == run_id else r.run_id)}",
                             hx_target="#main",
                             hx_swap="outerHTML",
                         )
@@ -734,7 +779,7 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                             Button(
                                 resume_from,
                                 classes=["small"],
-                                hx_get=f"/pipelines/{pid}?{urlencode({'run_id': resume_from})}",
+                                hx_get=f"/pipelines/{pid}{_qs(run_id=resume_from)}",
                                 hx_target="#main",
                                 hx_swap="outerHTML",
                             )
@@ -747,7 +792,9 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
         else:
             children.append(Paragraph("No recorded runs yet."))
 
-        for idx, layer in enumerate(layer_steps(pipeline.steps), start=1):
+        for idx, layer in enumerate(
+            TopologyLayout.from_steps(pipeline.steps).layers, start=1
+        ):
             children.append(H4(f"Stage {idx}"))
             children.append(
                 Grid(
@@ -758,6 +805,7 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                             step=step,
                             status=step_to_status.get(step.name),
                             run_id=run_id,
+                            selected=(step.name == selected_step),
                         )
                         for step in layer
                     )
@@ -810,7 +858,7 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
                 box.attrs["hx_swap_oob"] = "outerHTML"
             return box
 
-        pid, sname = _url_id(self.attrs["pipeline_id"]), _url_id(step_logs.step)
+        pid = _url_id(self.attrs["pipeline_id"])
         para = Paragraph(
             Code(
                 "  ".join(
@@ -829,25 +877,16 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
             )
         )
         children: list[AnyChildren] = [
-            header(
-                H3(f"Step: {step_logs.step}", classes=["no-block-margin"]),
-                Button(
-                    "Close",
-                    classes=["small"],
-                    hx_get=f"/pipelines/{pid}/steps/{sname}/logs?{urlencode({'closed': '1', 'run_id': step_logs.run_id})}",
-                    hx_target="#step-logs",
-                    hx_swap="outerHTML",
-                ),
-                classes=["cluster", "justify-space-between", "align-center"],
-            ),
+            html_input(type="hidden", name="step", value=step_logs.step),
+            H3(f"Step: {step_logs.step}"),
             (
                 div(
                     para,
                     Button(
                         "View source logs",
                         classes=["small"],
-                        hx_get=f"/pipelines/{pid}/steps/{sname}/logs?{urlencode({'run_id': step_logs.cached_from})}",
-                        hx_target="#step-logs",
+                        hx_get=f"/pipelines/{pid}{_qs(run_id=step_logs.cached_from, step=step_logs.step)}",
+                        hx_target="#main",
                         hx_swap="outerHTML",
                     ),
                     classes=["cluster", "align-center", "small"],
@@ -875,11 +914,46 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
         box = Box(Stack(*children, classes=["small"]), id="step-logs")
         if step_logs.status == "running":
             box.attrs["hx_get"] = (
-                f"/pipelines/{pid}/steps/{sname}/logs?{urlencode({'run_id': step_logs.run_id})}"
+                f"/pipelines/{pid}/step-logs{_qs(run_id=step_logs.run_id, step=step_logs.step)}"
             )
             box.attrs["hx_trigger"] = "every 2s"
             box.attrs["hx_swap"] = "outerHTML"
         return box
+
+
+class StepLogsUpdateAttrs(Attrs):
+    pipeline: PipelineView
+    runs: tuple[RunView, ...]
+    run_id: NotRequired[str | None]
+    step_to_status: Mapping[str, str]
+    step_logs: NotRequired[StepLogs | None]
+    message: NotRequired[str | None]
+
+
+class StepLogsUpdate(Component[NoChildren, StepLogsUpdateAttrs]):
+    @override
+    def render(self) -> Blank[AnyChildren]:
+        pipeline, run_id, step_logs = (
+            self.attrs["pipeline"],
+            self.attrs.get("run_id"),
+            self.attrs.get("step_logs"),
+        )
+        return Blank(
+            StepLogsPanel(
+                pipeline_id=pipeline.id,
+                run_id=run_id,
+                step_logs=step_logs,
+                message=self.attrs.get("message"),
+            ),
+            TopologyPanel(
+                pipeline=pipeline,
+                runs=self.attrs["runs"],
+                run_id=run_id,
+                step_to_status=self.attrs["step_to_status"],
+                selected_step=step_logs.step if step_logs is not None else None,
+                oob=True,
+            ),
+        )
 
 
 class JournalPollerAttrs(Attrs):
@@ -894,13 +968,8 @@ class JournalPoller(Component[NoChildren, JournalPollerAttrs]):
     def render(self) -> div:
         el = div(id="journal-poller")
         if self.attrs["is_busy"]:
-            params = (
-                {"poll": "1", "cursor": cursor}
-                if (cursor := self.attrs.get("cursor")) is not None
-                else {"poll": "1"}
-            )
             el.attrs["hx_get"] = (
-                f"/pipelines/{_url_id(self.attrs['pipeline_id'])}/logs?{urlencode(params)}"
+                f"/pipelines/{_url_id(self.attrs['pipeline_id'])}/logs{_qs(poll='1', cursor=self.attrs.get('cursor'))}"
             )
             el.attrs["hx_trigger"] = "every 2s"
             el.attrs["hx_swap"] = "outerHTML"
@@ -1006,6 +1075,7 @@ class StatusUpdateAttrs(Attrs):
     runs: tuple[RunView, ...]
     run_id: NotRequired[str | None]
     step_to_status: Mapping[str, str]
+    selected_step: NotRequired[str | None]
     pipelines: tuple[PipelineView, ...]
     action_error: NotRequired[str | None]
     wake_journal: NotRequired[bool]
@@ -1040,6 +1110,7 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
                 runs=runs,
                 run_id=run_id,
                 step_to_status=self.attrs["step_to_status"],
+                selected_step=self.attrs.get("selected_step"),
                 oob=True,
             ),
             UnitList(
@@ -1078,11 +1149,12 @@ class PipelineDetailAttrs(Attrs):
 class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
     @override
     def render(self) -> main:
-        pipeline, units, runs, run_id = (
+        pipeline, units, runs, run_id, step_logs = (
             self.attrs["pipeline"],
             self.attrs["units"],
             self.attrs["runs"],
             self.attrs.get("run_id"),
+            self.attrs.get("step_logs"),
         )
         return main(
             Stack(
@@ -1107,16 +1179,18 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                     runs=runs,
                     run_id=run_id,
                     step_to_status=self.attrs["step_to_status"],
+                    selected_step=step_logs.step if step_logs is not None else None,
                 ),
                 StepLogsPanel(
                     pipeline_id=pipeline.id,
                     run_id=run_id,
-                    step_logs=self.attrs.get("step_logs"),
+                    step_logs=step_logs,
                 ),
                 JournalPanel(pipeline_id=pipeline.id),
             ),
             StepScriptDialog(),
             StepConfDialog(),
+            PipelineTopoDialog(),
             id="main",
         )
 

@@ -266,9 +266,7 @@ def _build_steps(
                     )
                 consumed_streams.add(ref)
 
-        explicit_needs = (
-            raw_needs if (raw_needs := sc.get("needs")) is not None else ()
-        )
+        explicit_needs = raw_needs if (raw_needs := sc.get("needs")) is not None else ()
         if kind is PipelineKind.STREAM and explicit_needs:
             raise ValueError(
                 f"stream pipeline step {name!r} does not support explicit needs; declare channels via inputs/outputs"

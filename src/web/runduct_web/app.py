@@ -19,9 +19,10 @@ from runduct_web.components import (
     JournalPollResult,
     Page,
     PipelineDetail,
+    PipelineTopoContent,
     StatusUpdate,
     StepConfContent,
-    StepLogsPanel,
+    StepLogsUpdate,
     StepScriptContent,
     UnitList,
 )
@@ -58,13 +59,26 @@ def _get_query_param(request: Request, name: str) -> str | None:
     return v if (v := raw.strip()) else None
 
 
-async def _read_env_pairs(
-    request: Request,
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    form = parse_qs(
+async def _read_form(request: Request) -> Mapping[str, list[str]]:
+    return parse_qs(
         (await request.body()).decode("utf-8", errors="replace"),
         keep_blank_values=True,
     )
+
+
+def _get_request_param(
+    request: Request,
+    form: Mapping[str, list[str]],
+    name: str,
+) -> str | None:
+    if (vals := form.get(name)) and (v := vals[0].strip()):
+        return v
+    return _get_query_param(request, name)
+
+
+def _get_env_pairs(
+    form: Mapping[str, list[str]],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return (
         tuple(keys) if (keys := form.get("env_key")) is not None else (),
         tuple(vals) if (vals := form.get("env_val")) is not None else (),
@@ -139,6 +153,7 @@ class _WebViews:
         pipeline: PipelineView,
         *,
         run_id: str | None = None,
+        selected_step: str | None = None,
         select_latest: bool = False,
         action_error: str | None = None,
         wake_journal: bool = False,
@@ -153,6 +168,16 @@ class _WebViews:
             runs=runs,
             run_id=selected_run.run_id if selected_run is not None else None,
             step_to_status=step_to_status,
+            selected_step=(
+                selected_step
+                if (
+                    not reset_step_logs
+                    and selected_run is not None
+                    and selected_step is not None
+                    and selected_step in pipeline.step_map
+                )
+                else None
+            ),
             pipelines=pipelines,
             action_error=action_error,
             wake_journal=wake_journal,
@@ -168,12 +193,17 @@ class _WebViews:
         step: str | None = None,
         resume: str | None = None,
         run_id: str | None = None,
+        selected_step: str | None = None,
     ) -> StatusUpdate:
         try:
             override_env = parse_env_pairs(*raw_env)
         except ValueError as exc:
             return self.build_status_update(
-                pipelines, pipeline, run_id=run_id, action_error=str(exc)
+                pipelines,
+                pipeline,
+                run_id=run_id,
+                selected_step=selected_step,
+                action_error=str(exc),
             )
 
         try:
@@ -186,7 +216,11 @@ class _WebViews:
             )
         except RuntimeError as exc:
             return self.build_status_update(
-                pipelines, pipeline, run_id=run_id, action_error=str(exc)
+                pipelines,
+                pipeline,
+                run_id=run_id,
+                selected_step=selected_step,
+                action_error=str(exc),
             )
 
         return self.build_status_update(
@@ -326,6 +360,15 @@ def create_app(cfg: WebConfig) -> LudicApp:
             pipelines, pipeline, run_id=run_id, step_name=step_name
         )
 
+    @app.get("/pipelines/{pipeline_id}/topology")
+    def pipeline_topology(
+        pipeline_id: str,
+    ) -> PipelineTopoContent | LudicResponse:
+        _, pipeline = views.fetch_pipeline(pipeline_id)
+        if pipeline is None:
+            return _not_found(f"Unknown pipeline: {pipeline_id}")
+        return PipelineTopoContent(pipeline=pipeline)
+
     @app.get("/pipelines/{pipeline_id}/status")
     def pipeline_status(
         request: Request,
@@ -338,6 +381,7 @@ def create_app(cfg: WebConfig) -> LudicApp:
             pipelines,
             pipeline,
             run_id=_get_query_param(request, "run_id"),
+            selected_step=_get_query_param(request, "step"),
         )
 
     @app.post("/pipelines/{pipeline_id}/start")
@@ -348,15 +392,17 @@ def create_app(cfg: WebConfig) -> LudicApp:
         pipelines, pipeline = views.fetch_pipeline(pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
+        form = await _read_form(request)
         return views.dispatch_start(
             pipelines,
             pipeline,
-            await _read_env_pairs(request),
+            _get_env_pairs(form),
             run_id=_get_query_param(request, "run_id"),
+            selected_step=_get_request_param(request, form, "step"),
         )
 
     @app.post("/pipelines/{pipeline_id}/stop")
-    def pipeline_stop(
+    async def pipeline_stop(
         request: Request,
         pipeline_id: str,
     ) -> StatusUpdate | LudicResponse:
@@ -364,7 +410,11 @@ def create_app(cfg: WebConfig) -> LudicApp:
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
 
-        run_id = _get_query_param(request, "run_id")
+        form = await _read_form(request)
+        run_id, selected_step = (
+            _get_query_param(request, "run_id"),
+            _get_request_param(request, form, "step"),
+        )
         if (unit := _get_query_param(request, "unit")) is not None:
             if not pipeline.matches_unit(unit):
                 return LudicResponse(
@@ -385,13 +435,18 @@ def create_app(cfg: WebConfig) -> LudicApp:
             Systemd.stop_units(targets)
         except RuntimeError as exc:
             return views.build_status_update(
-                pipelines, pipeline, run_id=run_id, action_error=str(exc)
+                pipelines,
+                pipeline,
+                run_id=run_id,
+                selected_step=selected_step,
+                action_error=str(exc),
             )
 
         return views.build_status_update(
             pipelines,
             pipeline,
             run_id=run_id,
+            selected_step=selected_step,
             wake_journal=bool(targets),
         )
 
@@ -415,7 +470,11 @@ def create_app(cfg: WebConfig) -> LudicApp:
                 status_code=400,
             )
 
-        run_id = _get_query_param(request, "run_id")
+        form = await _read_form(request)
+        run_id, selected_step = (
+            _get_query_param(request, "run_id"),
+            _get_request_param(request, form, "step"),
+        )
         resume = run_id if pipeline.kind is PipelineKind.ARTIFACT else None
         if (
             pipeline.kind is PipelineKind.ARTIFACT
@@ -425,54 +484,67 @@ def create_app(cfg: WebConfig) -> LudicApp:
             return views.build_status_update(
                 pipelines,
                 pipeline,
+                selected_step=selected_step,
                 action_error=f"Step {step!r} requires upstream inputs; select a previous run first",
             )
 
         return views.dispatch_start(
             pipelines,
             pipeline,
-            await _read_env_pairs(request),
+            _get_env_pairs(form),
             step=step,
             resume=resume,
             run_id=run_id,
+            selected_step=selected_step,
         )
 
-    @app.get("/pipelines/{pipeline_id}/steps/{step}/logs")
+    @app.get("/pipelines/{pipeline_id}/step-logs")
     def step_logs(
         request: Request,
         pipeline_id: str,
-        step: str,
-    ) -> StepLogsPanel | LudicResponse:
-        if _get_query_param(request, "closed") == "1":
-            return StepLogsPanel(
-                pipeline_id=pipeline_id,
-                run_id=_get_query_param(request, "run_id"),
-            )
+    ) -> StepLogsUpdate | LudicResponse:
+        _, pipeline = views.fetch_pipeline(pipeline_id)
+        if pipeline is None:
+            return _not_found(f"Unknown pipeline: {pipeline_id}")
 
-        resolved = views.resolve_step(pipeline_id, step)
-        if isinstance(resolved, LudicResponse):
-            return resolved
-        _, pipeline, _ = resolved
+        run_id, step = (
+            _get_query_param(request, "run_id"),
+            _get_query_param(request, "step"),
+        )
+        if step is not None and step not in pipeline.step_map:
+            return _not_found(f"Unknown step {step!r} on pipeline {pipeline_id!r}")
 
-        run_id = _get_query_param(request, "run_id")
         runs, selected_run, step_to_status, step_to_cached_from = (
             views.fetch_run_snapshot(pipeline, run_id=run_id)
         )
-        if selected_run is None:
-            if run_id is not None:
-                return StepLogsPanel(
-                    pipeline_id=pipeline.id,
-                    message=f"Run {run_id!r} not found for {pipeline.id}.",
-                )
-            if not runs:
-                return StepLogsPanel(
-                    pipeline_id=pipeline.id,
-                    message=f"No recorded runs yet for {pipeline.id}.",
-                )
-            return StepLogsPanel(pipeline_id=pipeline.id)
+        if step is None:
+            return StepLogsUpdate(
+                pipeline=pipeline,
+                runs=runs,
+                run_id=selected_run.run_id if selected_run is not None else None,
+                step_to_status=step_to_status,
+            )
 
-        return StepLogsPanel(
-            pipeline_id=pipeline.id,
+        if selected_run is None:
+            return StepLogsUpdate(
+                pipeline=pipeline,
+                runs=runs,
+                run_id=None,
+                step_to_status=step_to_status,
+                message=(
+                    f"Run {run_id!r} not found for {pipeline.id}."
+                    if run_id is not None
+                    else (
+                        f"No recorded runs yet for {pipeline.id}." if not runs else None
+                    )
+                ),
+            )
+
+        return StepLogsUpdate(
+            pipeline=pipeline,
+            runs=runs,
+            run_id=selected_run.run_id,
+            step_to_status=step_to_status,
             step_logs=read_step_logs(
                 selected_run.run_dir,
                 step,
