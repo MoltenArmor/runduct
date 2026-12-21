@@ -357,8 +357,7 @@ def _read_tail(path: Path, max_bytes: int) -> tuple[str, bool]:
         size = fp.tell()
         truncated = size > max_bytes
         fp.seek(size - max_bytes if truncated else 0)
-        data = fp.read()
-    return data.decode("utf-8", errors="replace"), truncated
+        return fp.read().decode("utf-8", errors="replace"), truncated
 
 
 def read_step_logs(

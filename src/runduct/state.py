@@ -20,7 +20,7 @@ import os
 import secrets
 import shutil
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -93,7 +93,7 @@ class RunLayout:
                 remove_dir(work)
 
 
-def _iter_run_dirs(runs_dir: Path) -> Iterator[Path]:
+def _iter_run_dirs(runs_dir: Path) -> Generator[Path, None, None]:
     return (
         p
         for p in runs_dir.iterdir()
@@ -156,10 +156,12 @@ def _referenced_runs(run_dir: Path, runs_root: Path) -> set[str]:
                 target = port.resolve()
             except OSError:
                 continue
-            if target.is_relative_to(runs_root):
-                parts = target.relative_to(runs_root).parts
-                if parts and parts[0] != run_dir.name:
-                    refs.add(parts[0])
+            if (
+                target.is_relative_to(runs_root)
+                and (parts := target.relative_to(runs_root).parts)
+                and parts[0] != run_dir.name
+            ):
+                refs.add(parts[0])
     return refs
 
 
@@ -252,6 +254,7 @@ def _prune_runs_dir(
             d.name for d in all_runs if d.name not in keep_names and _try_remove_run(d)
         )
     )
+    del all_runs, keep_names
 
     if keep == 0:
         if (latest := runs_dir / "latest").is_symlink() and not latest.exists():
@@ -345,7 +348,7 @@ def _acquire_slot(
     runs_dir: Path,
     pipeline_id: str,
     limit: int | None,
-) -> Iterator[None]:
+) -> Generator[None, None, None]:
     """Acquire an exclusive non-blocking slot lock in `<runs_dir>/.slots/` (fail-fast)."""
     if limit is None:
         yield
@@ -387,7 +390,7 @@ def open_run(
     spec: PipelineSpec,
     state_root: Path | None = None,
     cache_root: Path | None = None,
-) -> Iterator[RunLayout]:
+) -> Generator[RunLayout, None, None]:
     """Acquire concurrency slot (fail-fast), publish a locked run dir, and release locks on exit."""
     resolved_state = resolve_state_root(state_root)
     runs_dir = resolved_state / "runs" / spec.id
@@ -408,6 +411,7 @@ def open_run(
             and os.getenv("RUNDUCT_CACHE") is None
             else resolve_cache_root(cache_root)
         )
+        del resolved_state
 
         lock_fd: int | None = None
         try:
@@ -430,6 +434,7 @@ def open_run(
                 os.close(lock_fd)
             remove_dir(tmp_dir)
             raise
+        del tmp_dir
 
         stack.callback(os.close, lock_fd)
         _update_latest(runs_dir, run_id)

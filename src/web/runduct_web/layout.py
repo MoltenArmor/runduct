@@ -18,24 +18,18 @@ class _Glyph(StrEnum):
     JOINT = "+"
 
 
-class _EdgeDir(IntFlag):
+class _Axis(IntFlag):
     NONE = 0
-    UP = auto()
-    DOWN = auto()
-    LEFT = auto()
-    RIGHT = auto()
+    VERT = auto()
+    HORIZ = auto()
 
     def to_glyph(self) -> _Glyph:
-        if not self:
-            return _Glyph.EMPTY
-        has_v, has_h = (
-            bool(self & (_EdgeDir.UP | _EdgeDir.DOWN)),
-            bool(self & (_EdgeDir.LEFT | _EdgeDir.RIGHT)),
-        )
-        match has_v, has_h:
-            case True, False:
+        match self:
+            case _Axis.NONE:
+                return _Glyph.EMPTY
+            case _Axis.VERT:
                 return _Glyph.VERT
-            case False, True:
+            case _Axis.HORIZ:
                 return _Glyph.HORIZ
             case _:
                 return _Glyph.JOINT
@@ -75,20 +69,18 @@ class TopologyLayout:
     def _build_slot_graph(
         self,
     ) -> tuple[list[set[_Slot]], list[set[tuple[_Slot, _Slot]]]]:
-        name_to_layer = {
-            s.name: idx for idx, layer in enumerate(self.layers) for s in layer
-        }
-        slot_layers = [{_Slot(s.name) for s in layer} for layer in self.layers]
-        transitions: list[set[tuple[_Slot, _Slot]]] = [
-            set() for _ in range(max(len(self.layers) - 1, 0))
-        ]
+        name_to_layer, slot_layers, transitions = (
+            {s.name: idx for idx, layer in enumerate(self.layers) for s in layer},
+            [{_Slot(s.name) for s in layer} for layer in self.layers],
+            [set[tuple[_Slot, _Slot]]() for _ in range(max(len(self.layers) - 1, 0))],
+        )
 
         for dst_idx, layer in enumerate(self.layers):
             for step in layer:
                 dst = _Slot(step.name)
                 for dep in step.needs:
-                    src_idx, cur = name_to_layer[dep], _Slot(dep)
-                    for mid in range(src_idx + 1, dst_idx):
+                    cur = _Slot(dep)
+                    for mid in range(name_to_layer[dep] + 1, dst_idx):
                         nxt = _Slot(dep, is_virtual=True)
                         slot_layers[mid].add(nxt)
                         transitions[mid - 1].add((cur, nxt))
@@ -100,45 +92,38 @@ class TopologyLayout:
         self,
         slot_layers: list[set[_Slot]],
         transitions: list[set[tuple[_Slot, _Slot]]],
-    ) -> tuple[int, list[list[_Slot]], list[dict[_Slot, int]]]:
-        half_step, max_slots = (
-            self.SLOT_STEP // 2,
-            max(len(slots) for slots in slot_layers),
-        )
+    ) -> tuple[int, list[dict[_Slot, int]]]:
+        tmp = max(len(slots) for slots in slot_layers) - 1
         center, graph_width = (
-            (max_slots - 1) * half_step,
-            (max_slots - 1) * self.SLOT_STEP + 1,
+            tmp * (self.SLOT_STEP // 2),
+            tmp * self.SLOT_STEP + 1,
         )
+        del tmp
 
-        ordered_layers: list[list[_Slot]] = []
         col_maps: list[dict[_Slot, int]] = []
         for idx, slots in enumerate(slot_layers):
-            if idx == 0:
-                ordered = sorted(slots, key=lambda s: (s.is_virtual, s.name))
-            else:
-                prev_cols = col_maps[idx - 1]
-                dst_to_src_cols: defaultdict[_Slot, list[int]] = defaultdict(list)
+            dst_to_src_cols: defaultdict[_Slot, list[int]] = defaultdict(list)
+            if idx > 0:
                 for src, dst in transitions[idx - 1]:
-                    dst_to_src_cols[dst].append(prev_cols[src])
-                ordered = sorted(
-                    slots,
-                    key=lambda s: (
-                        sum(cols) / len(cols)
-                        if (cols := dst_to_src_cols.get(s))
-                        else float(center),
-                        s.is_virtual,
-                        s.name,
-                    ),
-                )
-            k = len(ordered)
+                    dst_to_src_cols[dst].append(col_maps[idx - 1][src])
+            tmp = sorted(
+                slots,
+                key=lambda s: (
+                    sum(cols) / len(cols)
+                    if (cols := dst_to_src_cols.get(s))
+                    else float(center),
+                    s.is_virtual,
+                    s.name,
+                ),
+            )
             col_maps.append(
                 {
-                    slot: center + (2 * i - (k - 1)) * half_step
-                    for i, slot in enumerate(ordered)
+                    slot: center + (2 * i - (len(tmp) - 1)) * (self.SLOT_STEP // 2)
+                    for i, slot in enumerate(tmp)
                 }
             )
-            ordered_layers.append(ordered)
-        return graph_width, ordered_layers, col_maps
+            del tmp
+        return graph_width, col_maps
 
     @staticmethod
     def _format_transition(
@@ -147,47 +132,45 @@ class TopologyLayout:
         dst_cols: dict[_Slot, int],
         graph_width: int,
     ) -> str:
-        dirs = [_EdgeDir.NONE] * graph_width
+        axes = [_Axis.NONE] * graph_width
         for src, dst in edges:
             sx, dx = src_cols[src], dst_cols[dst]
-            dirs[sx] |= _EdgeDir.UP
-            dirs[dx] |= _EdgeDir.DOWN
+            axes[sx] |= _Axis.VERT
+            axes[dx] |= _Axis.VERT
             if sx != dx:
-                lo, hi = (sx, dx) if sx < dx else (dx, sx)
-                dirs[lo] |= _EdgeDir.RIGHT
-                dirs[hi] |= _EdgeDir.LEFT
-                for c in range(lo + 1, hi):
-                    dirs[c] |= _EdgeDir.LEFT | _EdgeDir.RIGHT
-        return "".join(d.to_glyph() for d in dirs).rstrip()
+                for c in range(min(sx, dx), max(sx, dx) + 1):
+                    axes[c] |= _Axis.HORIZ
+        return "".join(a.to_glyph() for a in axes).rstrip()
 
     def to_ascii(self) -> str:
         """Render the DAG as a pure-ASCII symmetric-fork vertical graph."""
         if not self.layers:
             return ""
 
-        slot_layers, transitions = self._build_slot_graph()
-        graph_width, ordered_layers, col_maps = self._assign_columns(
-            slot_layers, transitions
-        )
-        gap = _Glyph.EMPTY * self.LABEL_GAP
-        lines: list[str] = []
+        tmp, transitions = self._build_slot_graph()
+        graph_width, col_maps = self._assign_columns(tmp, transitions)
+        del tmp
 
-        for idx, (ordered, col_map) in enumerate(
-            zip(ordered_layers, col_maps, strict=True)
-        ):
+        gap, lines = _Glyph.EMPTY * self.LABEL_GAP, list[str]()
+
+        for idx, col_map in enumerate(col_maps):
             has_next = idx < len(transitions)
             outgoing, active_cols = (
                 {src for src, _ in transitions[idx]} if has_next else set(),
                 {col_map[dst] for _, dst in transitions[idx - 1]} if idx > 0 else set(),
             )
-            for slot in ordered:
+            for slot, col in col_map.items():
                 if slot.is_virtual:
                     continue
-                col, row = col_map[slot], [_Glyph.EMPTY] * graph_width
-                for c in active_cols:
-                    row[c] = _Glyph.VERT
-                row[col] = _Glyph.NODE
-                lines.append(f"{''.join(row)}{gap}{slot.name}")
+                lines.append(
+                    "".join(
+                        _Glyph.NODE
+                        if c == col
+                        else (_Glyph.VERT if c in active_cols else _Glyph.EMPTY)
+                        for c in range(graph_width)
+                    )
+                    + f"{gap}{slot.name}"
+                )
                 if slot in outgoing:
                     active_cols.add(col)
                 else:

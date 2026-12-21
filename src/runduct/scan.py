@@ -335,13 +335,14 @@ def scan_pipeline(root: Path) -> PipelineSpec:
             )
     conf = load_yaml(config_path) if config_path else PipelineYamlConf()
 
-    raw_desc: object = conf.get("description")
-    if raw_desc is None:
+    tmp: object = conf.get("description")
+    if tmp is None:
         description = None
-    elif not isinstance(raw_desc, str):
-        raise TypeError(f"description must be a string, got: {type(raw_desc).__name__}")
+    elif not isinstance(tmp, str):
+        raise TypeError(f"description must be a string, got: {type(tmp).__name__}")
     else:
-        description = raw_desc.strip() or None
+        description = tmp.strip() or None
+    del tmp
 
     max_workers, concurrency, history, fail_fast = (
         mw

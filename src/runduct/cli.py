@@ -182,9 +182,9 @@ def main() -> None:
         help="Number of recent runs to keep (0 removes all finished runs; defaults to pipeline.yaml history)",
     )
     s.add_argument("--json", action="store_true", help="Output JSON")
-    del s
 
     args = parser.parse_args()
+    del parser, sub, s
 
     match args.command:
         case "list":

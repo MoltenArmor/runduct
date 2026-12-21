@@ -245,34 +245,6 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
         )
         pid = _url_id(pipeline.id)
 
-        meta_items: list[tuple[str, str]] = [
-            ("Kind", str(pipeline.kind)),
-            ("Root", str(pipeline.root)),
-            (
-                _format_conf_key("concurrency"),
-                str(pipeline.concurrency)
-                if pipeline.concurrency is not None
-                else "unlimited",
-            ),
-            (
-                _format_conf_key("history"),
-                str(pipeline.history) if pipeline.history is not None else "unlimited",
-            ),
-        ]
-        if pipeline.kind is not PipelineKind.STREAM:
-            meta_items.append(
-                (_format_conf_key("max_workers"), str(pipeline.max_workers))
-            )
-        meta_items.append(
-            (_format_conf_key("fail_fast"), "true" if pipeline.fail_fast else "false")
-        )
-        if pipeline.timeout is not None:
-            meta_items.append(
-                (_format_conf_key("timeout"), _format_timeout(pipeline.timeout))
-            )
-        if pipeline.retries:
-            meta_items.append((_format_conf_key("retries"), str(pipeline.retries)))
-
         children: list[AnyChildren] = [
             StatusBanner(
                 pipeline_id=pipeline.id,
@@ -313,6 +285,33 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
                     classes=["small"],
                 )
             )
+        meta_items: list[tuple[str, str]] = [
+            ("Kind", str(pipeline.kind)),
+            ("Root", str(pipeline.root)),
+            (
+                _format_conf_key("concurrency"),
+                str(pipeline.concurrency)
+                if pipeline.concurrency is not None
+                else "unlimited",
+            ),
+            (
+                _format_conf_key("history"),
+                str(pipeline.history) if pipeline.history is not None else "unlimited",
+            ),
+        ]
+        if pipeline.kind is not PipelineKind.STREAM:
+            meta_items.append(
+                (_format_conf_key("max_workers"), str(pipeline.max_workers))
+            )
+        meta_items.append(
+            (_format_conf_key("fail_fast"), "true" if pipeline.fail_fast else "false")
+        )
+        if pipeline.timeout is not None:
+            meta_items.append(
+                (_format_conf_key("timeout"), _format_timeout(pipeline.timeout))
+            )
+        if pipeline.retries:
+            meta_items.append((_format_conf_key("retries"), str(pipeline.retries)))
         children.append(
             Box(
                 Pairs(*(x for k, v in meta_items for x in (Key(k), Value(v)))),
@@ -444,11 +443,6 @@ class PopoverDialog(Component[AnyChildren, PopoverDialogAttrs]):
 
     @override
     def render(self) -> dialog:
-        style: CSSProperties = (
-            {"margin": "auto", **extra}
-            if (extra := self.attrs.get("style")) is not None
-            else {"margin": "auto"}
-        )
         return dialog(
             Stack(
                 header(
@@ -468,7 +462,11 @@ class PopoverDialog(Component[AnyChildren, PopoverDialogAttrs]):
             id=self.attrs["dialog_id"],
             attrs={"popover": "auto"},
             classes=["box"],
-            style=style,
+            style=(
+                {"margin": "auto", **extra}
+                if (extra := self.attrs.get("style")) is not None
+                else {"margin": "auto"}
+            ),
         )
 
 
@@ -733,8 +731,8 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
         pid = _url_id(pipeline.id)
 
         children: list[AnyChildren] = [
-            div(
-                H3("Steps"),
+            header(
+                H3("Steps", classes=["no-block-margin"]),
                 Button(
                     "Topology",
                     type="button",
@@ -745,7 +743,7 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                     hx_target="#pipeline-topo-body",
                     hx_swap="innerHTML",
                 ),
-                classes=["cluster", "align-center", "small"],
+                classes=["cluster", "justify-space-between", "align-center"],
             )
         ]
         if runs:
@@ -859,7 +857,7 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
             return box
 
         pid = _url_id(self.attrs["pipeline_id"])
-        para = Paragraph(
+        tmp = Paragraph(
             Code(
                 "  ".join(
                     part
@@ -881,7 +879,7 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
             H3(f"Step: {step_logs.step}"),
             (
                 div(
-                    para,
+                    tmp,
                     Button(
                         "View source logs",
                         classes=["small"],
@@ -892,9 +890,10 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
                     classes=["cluster", "align-center", "small"],
                 )
                 if step_logs.cached_from is not None
-                else para
+                else tmp
             ),
         ]
+        del tmp
         if step_logs.error is not None:
             children.append(MessageWarning(Title("Read error"), step_logs.error))
         if step_logs.stdout_truncated or step_logs.stderr_truncated:

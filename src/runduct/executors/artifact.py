@@ -180,6 +180,7 @@ def run_artifact(
             f"Cannot run step {target.name!r} from run {prev_run_dir.name!r}: "
             f"missing upstream artifacts ({', '.join(missing)})"
         )
+    del prev_statuses
 
     with open_run(spec, state_root=state_root, cache_root=cache_root) as layout:
         layout.clean_prior_work()

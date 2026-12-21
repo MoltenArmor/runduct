@@ -318,14 +318,11 @@ def create_app(cfg: WebConfig) -> LudicApp:
 
     @app.get("/partials/units")
     def partial_units(request: Request) -> UnitList:
-        active_id, pipelines = (
-            _get_query_param(request, "active"),
-            fetch_pipelines(cfg),
-        )
+        pipelines = fetch_pipelines(cfg)
         return UnitList(
             pipelines=pipelines,
             units=Systemd.fetch_units(pipelines),
-            active_id=active_id,
+            active_id=_get_query_param(request, "active"),
         )
 
     @app.get("/partials/env-row")
@@ -410,10 +407,9 @@ def create_app(cfg: WebConfig) -> LudicApp:
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
 
-        form = await _read_form(request)
         run_id, selected_step = (
             _get_query_param(request, "run_id"),
-            _get_request_param(request, form, "step"),
+            _get_request_param(request, await _read_form(request), "step"),
         )
         if (unit := _get_query_param(request, "unit")) is not None:
             if not pipeline.matches_unit(unit):

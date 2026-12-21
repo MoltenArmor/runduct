@@ -441,10 +441,12 @@ def _sd_notify(state: str) -> None:
     """Send a systemd sd_notify datagram if NOTIFY_SOCKET is set (no-op otherwise)."""
     if not (addr := os.getenv("NOTIFY_SOCKET")):
         return
-    target = "\0" + addr[1:] if addr.startswith("@") else addr
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
-            sock.sendto(state.encode("utf-8"), target)
+            sock.sendto(
+                state.encode("utf-8"),
+                "\0" + addr[1:] if addr.startswith("@") else addr,
+            )
     except OSError:
         pass
 
