@@ -1,51 +1,18 @@
 # pyright: standard
-"""Pure topological layering and ASCII rendering for step DAGs."""
+"""Pure topological layering and git-graph-style ASCII rendering for step DAGs."""
 
 import graphlib
 from collections import defaultdict
 from dataclasses import dataclass
-from enum import IntFlag, StrEnum, auto
 from typing import ClassVar, Self
 
 from runduct_web.models import StepView
 
 
-class _Glyph(StrEnum):
-    EMPTY = " "
-    NODE = "o"
-    VERT = "|"
-    HORIZ = "-"
-    JOINT = "+"
-
-
-class _Axis(IntFlag):
-    NONE = 0
-    VERT = auto()
-    HORIZ = auto()
-
-    def to_glyph(self) -> _Glyph:
-        match self:
-            case _Axis.NONE:
-                return _Glyph.EMPTY
-            case _Axis.VERT:
-                return _Glyph.VERT
-            case _Axis.HORIZ:
-                return _Glyph.HORIZ
-            case _:
-                return _Glyph.JOINT
-
-
-@dataclass(frozen=True, slots=True)
-class _Slot:
-    name: str
-    is_virtual: bool = False
-
-
 @dataclass(frozen=True, slots=True)
 class TopologyLayout:
-    """Topological stages of a pipeline DAG with symmetric pure-ASCII rendering."""
+    """Topological stages of a pipeline DAG with left-aligned git-graph ASCII rendering."""
 
-    SLOT_STEP: ClassVar[int] = 4
     LABEL_GAP: ClassVar[int] = 2
 
     layers: tuple[tuple[StepView, ...], ...]
@@ -66,124 +33,136 @@ class TopologyLayout:
             sorter.done(*ready)
         return cls(layers=tuple(layers))
 
-    def _build_slot_graph(
-        self,
-    ) -> tuple[list[set[_Slot]], list[set[tuple[_Slot, _Slot]]]]:
-        name_to_layer, slot_layers, transitions = (
-            {s.name: idx for idx, layer in enumerate(self.layers) for s in layer},
-            [{_Slot(s.name) for s in layer} for layer in self.layers],
-            [set[tuple[_Slot, _Slot]]() for _ in range(max(len(self.layers) - 1, 0))],
-        )
+    @staticmethod
+    def _render_merge_row(
+        n_lanes: int,
+        src: int,
+        targets: list[int],
+        *,
+        keep_src: bool,
+        shift_right_left: bool,
+    ) -> str:
+        """Render a single merge row connecting `src` to one or more existing `targets`."""
+        buf = [" "] * (n_lanes * 2)
+        for i in range(n_lanes):
+            if i == src:
+                if keep_src:
+                    buf[2 * i] = "|"
+            elif shift_right_left and i > src:
+                buf[2 * i - 1] = "/"
+            else:
+                buf[2 * i] = "|"
 
-        for dst_idx, layer in enumerate(self.layers):
-            for step in layer:
-                dst = _Slot(step.name)
-                for dep in step.needs:
-                    cur = _Slot(dep)
-                    for mid in range(name_to_layer[dep] + 1, dst_idx):
-                        nxt = _Slot(dep, is_virtual=True)
-                        slot_layers[mid].add(nxt)
-                        transitions[mid - 1].add((cur, nxt))
-                        cur = nxt
-                    transitions[dst_idx - 1].add((cur, dst))
-        return slot_layers, transitions
-
-    def _assign_columns(
-        self,
-        slot_layers: list[set[_Slot]],
-        transitions: list[set[tuple[_Slot, _Slot]]],
-    ) -> tuple[int, list[dict[_Slot, int]]]:
-        tmp = max(len(slots) for slots in slot_layers) - 1
-        center, graph_width = (
-            tmp * (self.SLOT_STEP // 2),
-            tmp * self.SLOT_STEP + 1,
-        )
-        del tmp
-
-        col_maps: list[dict[_Slot, int]] = []
-        for idx, slots in enumerate(slot_layers):
-            dst_to_src_cols: defaultdict[_Slot, list[int]] = defaultdict(list)
-            if idx > 0:
-                for src, dst in transitions[idx - 1]:
-                    dst_to_src_cols[dst].append(col_maps[idx - 1][src])
-            tmp = sorted(
-                slots,
-                key=lambda s: (
-                    sum(cols) / len(cols)
-                    if (cols := dst_to_src_cols.get(s))
-                    else float(center),
-                    s.is_virtual,
-                    s.name,
-                ),
-            )
-            col_maps.append(
-                {
-                    slot: center + (2 * i - (len(tmp) - 1)) * (self.SLOT_STEP // 2)
-                    for i, slot in enumerate(tmp)
-                }
-            )
-            del tmp
-        return graph_width, col_maps
+        for dst in targets:
+            if dst < src:
+                lo, hi = 2 * dst + 1, 2 * src - 1
+                for x in range(lo, hi):
+                    if buf[x] == " ":
+                        buf[x] = "_"
+                buf[hi] = "/"
+            else:
+                lo, hi = 2 * src + 1, 2 * dst - 1
+                buf[lo] = "\\"
+                for x in range(lo + 1, hi + 1):
+                    if buf[x] == " ":
+                        buf[x] = "_"
+        return "".join(buf).rstrip()
 
     @staticmethod
-    def _format_transition(
-        edges: set[tuple[_Slot, _Slot]],
-        src_cols: dict[_Slot, int],
-        dst_cols: dict[_Slot, int],
-        graph_width: int,
-    ) -> str:
-        axes = [_Axis.NONE] * graph_width
-        for src, dst in edges:
-            sx, dx = src_cols[src], dst_cols[dst]
-            axes[sx] |= _Axis.VERT
-            axes[dx] |= _Axis.VERT
-            if sx != dx:
-                for c in range(min(sx, dx), max(sx, dx) + 1):
-                    axes[c] |= _Axis.HORIZ
-        return "".join(a.to_glyph() for a in axes).rstrip()
+    def _render_fork_row(n_lanes: int, col: int) -> str:
+        """Render a single expansion row forking a new lane immediately right of `col`."""
+        buf = [" "] * (n_lanes * 2 + 1)
+        for i in range(n_lanes):
+            if i <= col:
+                buf[2 * i] = "|"
+            else:
+                buf[2 * i + 1] = "\\"
+        buf[2 * col + 1] = "\\"
+        return "".join(buf).rstrip()
+
+    @staticmethod
+    def _render_collapse_row(n_lanes: int, col: int) -> str:
+        """Shift lanes to the right of a closed `col` one slot to the left."""
+        buf = [" "] * (n_lanes * 2)
+        for i in range(n_lanes):
+            if i < col:
+                buf[2 * i] = "|"
+            elif i > col:
+                buf[2 * i - 1] = "/"
+        return "".join(buf).rstrip()
 
     def to_ascii(self) -> str:
-        """Render the DAG as a pure-ASCII symmetric-fork vertical graph."""
-        if not self.layers:
+        """Render the DAG as a left-aligned git-log-style vertical ASCII graph."""
+        ordered = [step for layer in self.layers for step in layer]
+        if not ordered:
             return ""
 
-        tmp, transitions = self._build_slot_graph()
-        graph_width, col_maps = self._assign_columns(tmp, transitions)
-        del tmp
+        order_idx = {step.name: i for i, step in enumerate(ordered)}
+        children_map: defaultdict[str, list[str]] = defaultdict(list)
+        for step in ordered:
+            for dep in step.needs:
+                children_map[dep].append(step.name)
+        for kids in children_map.values():
+            kids.sort(key=order_idx.__getitem__)
 
-        gap, lines = _Glyph.EMPTY * self.LABEL_GAP, list[str]()
+        lanes: list[str] = []
+        lines: list[str] = []
+        gap = " " * self.LABEL_GAP
 
-        for idx, col_map in enumerate(col_maps):
-            has_next = idx < len(transitions)
-            outgoing, active_cols = (
-                {src for src, _ in transitions[idx]} if has_next else set(),
-                {col_map[dst] for _, dst in transitions[idx - 1]} if idx > 0 else set(),
-            )
-            for slot, col in col_map.items():
-                if slot.is_virtual:
-                    continue
-                lines.append(
-                    "".join(
-                        _Glyph.NODE
-                        if c == col
-                        else (_Glyph.VERT if c in active_cols else _Glyph.EMPTY)
-                        for c in range(graph_width)
+        for step_idx, step in enumerate(ordered):
+            if step.name in lanes:
+                col = lanes.index(step.name)
+            else:
+                lanes.append(step.name)
+                col = len(lanes) - 1
+
+            prefix = " ".join("o" if i == col else "|" for i in range(len(lanes)))
+            lines.append(f"{prefix}{gap}{step.name}")
+
+            children = children_map.get(step.name, [])
+            existing = [lanes.index(c) for c in children if c in lanes]
+            fresh = [c for c in children if c not in lanes]
+            n_lanes = len(lanes)
+
+            if fresh:
+                if existing:
+                    lines.append(
+                        self._render_merge_row(
+                            n_lanes,
+                            col,
+                            existing,
+                            keep_src=True,
+                            shift_right_left=False,
+                        )
                     )
-                    + f"{gap}{slot.name}"
-                )
-                if slot in outgoing:
-                    active_cols.add(col)
-                else:
-                    active_cols.discard(col)
-
-            if has_next:
+                for step_num in range(len(fresh) - 1):
+                    lines.append(self._render_fork_row(n_lanes + step_num, col))
+                lanes[col : col + 1] = fresh
+                if (
+                    not existing
+                    and len(fresh) == 1
+                    and len(lanes) == 1
+                    and step_idx + 1 < len(ordered)
+                    and ordered[step_idx + 1].name == lanes[0]
+                ):
+                    lines.append("|")
+            elif existing:
+                shift_inline = all(t < col for t in existing)
                 lines.append(
-                    self._format_transition(
-                        transitions[idx],
-                        col_map,
-                        col_maps[idx + 1],
-                        graph_width,
+                    self._render_merge_row(
+                        n_lanes,
+                        col,
+                        existing,
+                        keep_src=False,
+                        shift_right_left=shift_inline,
                     )
                 )
+                if not shift_inline and col < n_lanes - 1:
+                    lines.append(self._render_collapse_row(n_lanes, col))
+                lanes.pop(col)
+            else:
+                if col < n_lanes - 1:
+                    lines.append(self._render_collapse_row(n_lanes, col))
+                lanes.pop(col)
 
         return "\n".join(lines)
