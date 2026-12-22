@@ -14,6 +14,7 @@ class _Glyph(StrEnum):
     EMPTY = " "
     NODE = "o"
     VERT = "|"
+    BYPASS = ":"
     HORIZ = "-"
     JOINT = "+"
 
@@ -143,7 +144,7 @@ class TopologyLayout:
         dst_cols: dict[_Slot, int],
         graph_width: int,
     ) -> str:
-        axes = [_Axis.NONE] * graph_width
+        axes, bypass_cols = [_Axis.NONE] * graph_width, set[int]()
         for src, dst in edges:
             sx, dx = src_cols[src], dst_cols[dst]
             axes[sx] |= _Axis.VERT
@@ -151,12 +152,22 @@ class TopologyLayout:
             if sx != dx:
                 for c in range(min(sx, dx), max(sx, dx) + 1):
                     axes[c] |= _Axis.HORIZ
-        return "".join(a.to_glyph() for a in axes).rstrip()
+            elif dst.is_virtual:
+                bypass_cols.add(sx)
+        return "".join(
+            _Glyph.BYPASS if a == _Axis.VERT and c in bypass_cols else a.to_glyph()
+            for c, a in enumerate(axes)
+        )
 
     @staticmethod
-    def _format_rails(cols: set[int], graph_width: int) -> str:
+    def _format_rails(
+        active_cols: set[int], bypass_cols: set[int], graph_width: int
+    ) -> str:
         return "".join(
-            _Glyph.VERT if c in cols else _Glyph.EMPTY for c in range(graph_width)
+            _Glyph.BYPASS
+            if c in bypass_cols
+            else (_Glyph.VERT if c in active_cols else _Glyph.EMPTY)
+            for c in range(graph_width)
         ).rstrip()
 
     def to_ascii(self) -> str:
@@ -168,13 +179,20 @@ class TopologyLayout:
         graph_width, col_maps = self._assign_columns(tmp, transitions)
         del tmp
 
-        gap, lines = _Glyph.EMPTY * self.LABEL_GAP, list[str]()
+        gap = _Glyph.EMPTY * self.LABEL_GAP
+        lines: list[str] = [f"{_Glyph.EMPTY * graph_width}{gap}[Stage 1]"]
 
         for idx, col_map in enumerate(col_maps):
             has_next = idx < len(transitions)
-            outgoing, active_cols = (
-                {src for src, _ in transitions[idx]} if has_next else set(),
+            src_to_dsts: defaultdict[_Slot, list[_Slot]] = defaultdict(list)
+            if has_next:
+                for src, dst in transitions[idx]:
+                    src_to_dsts[src].append(dst)
+            active_cols, bypass_cols = (
                 {col_map[dst] for _, dst in transitions[idx - 1]} if idx > 0 else set(),
+                {col_map[dst] for _, dst in transitions[idx - 1] if dst.is_virtual}
+                if idx > 0
+                else set(),
             )
             real_slots = [
                 (slot, col) for slot, col in col_map.items() if not slot.is_virtual
@@ -184,21 +202,32 @@ class TopologyLayout:
                     "".join(
                         _Glyph.NODE
                         if c == col
-                        else (_Glyph.VERT if c in active_cols else _Glyph.EMPTY)
+                        else (
+                            _Glyph.BYPASS
+                            if c in bypass_cols
+                            else (_Glyph.VERT if c in active_cols else _Glyph.EMPTY)
+                        )
                         for c in range(graph_width)
                     )
                     + f"{gap}{slot.name}"
                 )
-                if slot in outgoing:
+                if dsts := src_to_dsts.get(slot):
                     active_cols.add(col)
+                    if all(d.is_virtual for d in dsts):
+                        bypass_cols.add(col)
+                    else:
+                        bypass_cols.discard(col)
                 else:
                     active_cols.discard(col)
+                    bypass_cols.discard(col)
                 if self.ROW_GAP and pos < len(real_slots) - 1:
                     lines.extend(
-                        [self._format_rails(active_cols, graph_width)] * self.ROW_GAP
+                        [self._format_rails(active_cols, bypass_cols, graph_width)]
+                        * self.ROW_GAP
                     )
 
             if has_next:
+                stage_tag = f"[Stage {idx + 2}]"
                 trans = self._format_transition(
                     transitions[idx],
                     col_map,
@@ -208,18 +237,26 @@ class TopologyLayout:
                 if _Glyph.HORIZ in trans or _Glyph.JOINT in trans:
                     if self.ROW_GAP:
                         lines.extend(
-                            [self._format_rails(active_cols, graph_width)]
+                            [self._format_rails(active_cols, bypass_cols, graph_width)]
                             * self.ROW_GAP
                         )
-                    lines.append(trans)
+                    lines.append(f"{trans}{gap}{stage_tag}")
                     if self.ROW_GAP:
                         next_in = {
                             col_maps[idx + 1][dst] for _, dst in transitions[idx]
                         }
+                        next_bypass = {
+                            col_maps[idx + 1][dst]
+                            for _, dst in transitions[idx]
+                            if dst.is_virtual
+                        }
                         lines.extend(
-                            [self._format_rails(next_in, graph_width)] * self.ROW_GAP
+                            [self._format_rails(next_in, next_bypass, graph_width)]
+                            * self.ROW_GAP
                         )
                 else:
-                    lines.extend([trans] * (self.ROW_GAP + 1))
+                    if self.ROW_GAP:
+                        lines.extend([trans.rstrip()] * self.ROW_GAP)
+                    lines.append(f"{trans}{gap}{stage_tag}")
 
         return "\n".join(lines)
