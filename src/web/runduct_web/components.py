@@ -15,10 +15,11 @@ from ludic.catalog.buttons import (
     ButtonSuccess,
     ButtonWarning,
 )
-from ludic.catalog.forms import FormField
+from ludic.catalog.forms import Form, FormField
 from ludic.catalog.headers import H1, H2, H3, H4
 from ludic.catalog.items import Key, Pairs, Value
 from ludic.catalog.layouts import Box, Cluster, Grid, Sidebar, Stack, WithSidebar
+from ludic.catalog.loaders import Loading
 from ludic.catalog.messages import (
     Message,
     MessageDanger,
@@ -34,7 +35,6 @@ from ludic.components import Blank, Component, ComponentStrict
 from ludic.html import (
     dialog,
     div,
-    form,
     header,
     main,
     pre,
@@ -338,7 +338,7 @@ class EnvRow(FormField[NoChildren, EnvRowAttrs]):
     """Single key/value row using standard Ludic FormField inputs."""
 
     @override
-    def render(self) -> Cluster:
+    def render(self) -> div:
         key, val, readonly = (
             k if (k := self.attrs.get("key")) is not None else "",
             v.replace("\\", "\\\\").replace("\n", "\\n")
@@ -346,7 +346,7 @@ class EnvRow(FormField[NoChildren, EnvRowAttrs]):
             else "",
             bool(self.attrs.get("readonly")),
         )
-        return Cluster(
+        return div(
             html_input(
                 type="text",
                 name="env_key",
@@ -354,9 +354,18 @@ class EnvRow(FormField[NoChildren, EnvRowAttrs]):
                 placeholder="KEY",
                 readonly=readonly,
                 style=(
-                    {"flex": "1", "min-inline-size": "0", "opacity": "0.75"}
+                    {
+                        "flex": "1",
+                        "min-inline-size": "0",
+                        "max-inline-size": "none",
+                        "opacity": "0.75",
+                    }
                     if readonly
-                    else {"flex": "1", "min-inline-size": "0"}
+                    else {
+                        "flex": "1",
+                        "min-inline-size": "0",
+                        "max-inline-size": "none",
+                    }
                 ),
             ),
             html_input(
@@ -364,21 +373,31 @@ class EnvRow(FormField[NoChildren, EnvRowAttrs]):
                 name="env_val",
                 value=val,
                 placeholder="(unset)",
-                style={"flex": "1.3", "min-inline-size": "0"},
+                classes=["no-block-margin"],
+                style={
+                    "flex": "1.3",
+                    "min-inline-size": "0",
+                    "max-inline-size": "none",
+                },
             ),
             (
-                ButtonDanger("Delete", type="button", classes=["small"], disabled=True)
+                ButtonDanger(
+                    "Delete",
+                    type="button",
+                    classes=["small", "no-block-margin"],
+                    disabled=True,
+                )
                 if readonly
                 else ButtonDanger(
                     "Delete",
                     type="button",
-                    classes=["small"],
+                    classes=["small", "no-block-margin"],
                     hx_delete="/partials/env-row",
                     hx_target="closest .env-row",
                     hx_swap="outerHTML",
                 )
             ),
-            classes=["small", "env-row"],
+            classes=["cluster", "small", "env-row"],
             style={"flex-wrap": "nowrap"},
         )
 
@@ -409,24 +428,23 @@ class EnvPanel(Component[NoChildren, EnvPanelAttrs]):
             *(EnvRow(key=k, value=v) for k, v in run_env.items() if k not in defaults),
         ) or (EnvRow(),)
         return Box(
-            form(
-                Stack(
-                    header(
-                        H4("Runtime Env", classes=["no-block-margin"]),
-                        Button(
-                            "Add",
-                            type="button",
-                            classes=["small"],
-                            hx_get="/partials/env-row",
-                            hx_target="#env-rows",
-                            hx_swap="beforeend",
-                        ),
-                        classes=["cluster", "justify-space-between", "align-center"],
+            Form(
+                header(
+                    H4("Runtime Env", classes=["no-block-margin"]),
+                    Button(
+                        "Add",
+                        type="button",
+                        classes=["small"],
+                        hx_get="/partials/env-row",
+                        hx_target="#env-rows",
+                        hx_swap="beforeend",
                     ),
-                    Stack(*rows, id="env-rows", classes=["tiny"]),
-                    classes=["small"],
+                    classes=["cluster", "justify-space-between", "align-center"],
                 ),
+                Stack(*rows, id="env-rows", classes=["tiny"]),
                 id="env-form",
+                classes=["small"],
+                style={"max-inline-size": "none"},
             ),
             classes=["small"],
         )
@@ -508,7 +526,7 @@ class StepScriptDialog(Component[NoChildren, Attrs]):
     @override
     def render(self) -> PopoverDialog:
         return PopoverDialog(
-            div(Paragraph("Loading..."), id="step-script-body"),
+            div(Loading(), id="step-script-body"),
             dialog_id="step-script-dialog",
             title="Step Script",
             style={
@@ -574,7 +592,7 @@ class StepConfDialog(Component[NoChildren, Attrs]):
     @override
     def render(self) -> PopoverDialog:
         return PopoverDialog(
-            div(Paragraph("Loading..."), id="step-conf-body"),
+            div(Loading(), id="step-conf-body"),
             dialog_id="step-conf-dialog",
             title="Step Config",
             style={
@@ -612,7 +630,7 @@ class PipelineTopoDialog(Component[NoChildren, Attrs]):
     @override
     def render(self) -> PopoverDialog:
         return PopoverDialog(
-            div(Paragraph("Loading..."), id="pipeline-topo-body"),
+            div(Loading(), id="pipeline-topo-body"),
             dialog_id="pipeline-topo-dialog",
             title="Pipeline Topology",
             style={
