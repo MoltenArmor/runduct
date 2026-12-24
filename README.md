@@ -314,3 +314,32 @@ sudo machinectl enable --now runduct
 - **Host inspection**:
   - `systemctl -M runduct status runduct-web.service`
   - `journalctl -M runduct`
+
+## Export final artifacts
+
+`runduct` keeps `artifacts/` scoped to each `run_id` (`simple` and `stream` has no `RUNDUCT_OUT` at all). When an external consumer expects outputs at a stable path—or when a `stream` sink produces files—export them explicitly from the final step:
+
+- **Remote export** (no extra filesystem permissions needed):
+  - Upload directly from the final step (e.g. object storage, registry, SSH/rsync).
+- **Local export under systemd (`ReadWritePaths=`)**:
+  - Because units run with `ProtectSystem=strict`, grant write access to a dedicated export directory via a drop-in:
+    - Static unit: `sudo systemctl edit runduct@<type>@<name>.service`
+    - WebUI transient unit: `/etc/systemd/system/runduct-run-<kind>-<name>-.service.d/20-export.conf`
+    ```ini
+    [Service]
+    ReadWritePaths=/srv/runduct-exports
+    ```
+  - Ensure the directory is owned by (or writable by) `User=runduct`.
+- **Local export from the nspawn container (`Bind=` + `ReadWritePaths=`)**:
+  - Because the container uses `Volatile=state` and `PrivateUsers=pick`, add an idmapped bind mount under `[Files]` in `/etc/systemd/nspawn/runduct.nspawn`:
+    ```ini
+    [Files]
+    Bind=/srv/runduct-exports:/exports:idmap
+    ```
+  - Pair it with `ReadWritePaths=/exports` in the service drop-in inside the container so the final step can write to `/exports` and expose outputs directly on the host.
+- **Operational notes**:
+  - For `artifact` pipelines, writing the final output to `$RUNDUCT_OUT` is fine for per-run archival and `--resume`, **but** it is poorly suited as an external consumer endpoint:
+    - Paths are scoped by `<run_id>`, and the `latest` symlink tracks the most recently *started* run (which may be running or failed), not the last *succeeded* run.
+    - State directories under systemd are `0700` owned by `runduct` and subject to `history` / `runduct prune` rotation.
+  - Avoid treating `RUNDUCT_CACHE_DIR` as permanent artifact storage—`systemctl clean --what=cache` and `tmpfiles.d` may purge it at any time.
+
