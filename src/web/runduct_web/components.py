@@ -1299,9 +1299,9 @@ class Page(ComponentStrict[AnyChildren, AnyChildren, PageAttrs]):
                     classes=["transparent"],
                     hx_ext="morph",
                 ),
-                script(src="https://unpkg.com/htmx.org@2.0.4"),
+                script(src="https://unpkg.com/htmx.org@latest"),
                 script(
-                    src="https://unpkg.com/idiomorph@0.7.3/dist/idiomorph-ext.min.js"
+                    src="https://unpkg.com/idiomorph@latest/dist/idiomorph-ext.min.js"
                 ),
                 htmx_enabled=False,
             ),

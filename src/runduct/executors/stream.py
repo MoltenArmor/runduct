@@ -16,7 +16,7 @@ import os
 import subprocess
 import time
 from collections.abc import Iterable, Mapping
-from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed, wait
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -205,7 +205,19 @@ def run_stream(
                                 aborted = True
                                 _kill_peers(step_to_proc, exclude=(name,))
                     except KeyboardInterrupt:
-                        _kill_peers(step_to_proc)
+                        killpg_many(
+                            step_to_proc[s.name] for s in spec.steps if not s.inputs
+                        )
+                        _, pending = wait(
+                            (
+                                fut
+                                for fut, name in future_to_step.items()
+                                if name not in step_to_result
+                            ),
+                            timeout=3.0,
+                        )
+                        if pending:
+                            _kill_peers(step_to_proc)
                         for fut, name in future_to_step.items():
                             if name not in step_to_result:
                                 step_to_result[name] = fut.result()
