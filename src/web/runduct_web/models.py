@@ -263,6 +263,13 @@ class RunView:
 
 
 @dataclass(frozen=True, slots=True)
+class StepEvents:
+    statuses: Mapping[str, str] = field(default_factory=dict)
+    cached_from: Mapping[str, str] = field(default_factory=dict)
+    notifications: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
 class StepLogs:
     step: str
     run_id: str
@@ -270,6 +277,7 @@ class StepLogs:
     stdout: str | None
     stderr: str | None
     cached_from: str | None = None
+    notification: str | None = None
     stdout_truncated: bool = False
     stderr_truncated: bool = False
     error: str | None = None

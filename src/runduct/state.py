@@ -77,6 +77,9 @@ class RunLayout:
     def pipe_file(self, step: str, output: str) -> Path:
         return self.pipes_dir / f"{step}.{output}"
 
+    def notify_file(self, step: str) -> Path:
+        return self.work_dir / f".notify-{step}"
+
     def step_work_dir(self, step: str) -> Path:
         return self.work_dir / step
 

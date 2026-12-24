@@ -18,6 +18,7 @@ from runduct_web.models import (
     PipelineView,
     RunPayload,
     RunView,
+    StepEvents,
     StepLogs,
     StepScript,
     UnitListEntry,
@@ -32,6 +33,7 @@ class _EventRecord(TypedDict):
     step: str
     status: str
     from_run: NotRequired[str]
+    message: NotRequired[str]
 
 
 def _run_cmd(
@@ -291,8 +293,8 @@ def load_step_events(
     run_dir: Path,
     *,
     is_running: bool = True,
-) -> tuple[Mapping[str, str], Mapping[str, str]]:
-    """Read step statuses and cache origins from a run's `events.jsonl` (best-effort)."""
+) -> StepEvents:
+    """Read step statuses, cache origins, and notifications from `events.jsonl` (best-effort)."""
     try:
         lines = (
             (run_dir / "events.jsonl")
@@ -300,10 +302,11 @@ def load_step_events(
             .splitlines()
         )
     except OSError:
-        return {}, {}
+        return StepEvents()
 
     step_to_status: dict[str, str] = {}
     step_to_cached_from: dict[str, str] = {}
+    step_to_notification: dict[str, str] = {}
     for line in lines:
         if not line.strip():
             continue
@@ -314,6 +317,12 @@ def load_step_events(
         match ev["event"]:
             case "step_started":
                 step_to_status[ev["step"]] = "running"
+                step_to_notification.pop(ev["step"], None)
+            case "step_notify":
+                if (raw := ev.get("message")) is not None and (msg := raw.strip()):
+                    step_to_notification[ev["step"]] = msg
+                else:
+                    step_to_notification.pop(ev["step"], None)
             case "step_finished":
                 step_to_status[ev["step"]] = ev["status"]
             case "step_cached":
@@ -326,12 +335,15 @@ def load_step_events(
                 step_to_status[ev["step"]] = "skipped"
             case _:
                 pass
-    if not is_running:
-        return (
-            {k: ("failed" if v == "running" else v) for k, v in step_to_status.items()},
-            step_to_cached_from,
-        )
-    return step_to_status, step_to_cached_from
+    return StepEvents(
+        statuses=(
+            {k: ("failed" if v == "running" else v) for k, v in step_to_status.items()}
+            if not is_running
+            else step_to_status
+        ),
+        cached_from=step_to_cached_from,
+        notifications=step_to_notification,
+    )
 
 
 def load_run_env(run_dir: Path) -> Mapping[str, str]:
@@ -366,6 +378,7 @@ def read_step_logs(
     status: str | None = None,
     *,
     cached_from: str | None = None,
+    notification: str | None = None,
     max_bytes: int = 128 * 1024,
 ) -> StepLogs:
     """Read tail of `<run_dir>/logs/<step>.{stdout,stderr}` without mutating disk."""
@@ -392,6 +405,7 @@ def read_step_logs(
         stdout=stdout,
         stderr=stderr,
         cached_from=cached_from,
+        notification=notification,
         stdout_truncated=stdout_trunc,
         stderr_truncated=stderr_trunc,
         error="; ".join(errors) if errors else None,

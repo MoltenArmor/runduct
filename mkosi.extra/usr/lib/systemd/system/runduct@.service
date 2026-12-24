@@ -4,6 +4,7 @@ ConditionPathIsDirectory=/pipelines/%i
 
 [Service]
 Type=oneshot
+NotifyAccess=main
 User=runduct
 ExecStart=/opt/runduct/.venv/bin/runduct run /pipelines/%i
 

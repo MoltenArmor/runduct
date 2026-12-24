@@ -30,6 +30,7 @@ from runduct_web.models import (
     PipelineKind,
     PipelineView,
     RunView,
+    StepEvents,
     StepView,
     UnitSnapshot,
     WebConfig,
@@ -102,12 +103,7 @@ class _WebViews:
         *,
         run_id: str | None = None,
         select_latest: bool = False,
-    ) -> tuple[
-        tuple[RunView, ...],
-        RunView | None,
-        Mapping[str, str],
-        Mapping[str, str],
-    ]:
+    ) -> tuple[tuple[RunView, ...], RunView | None, StepEvents]:
         runs = fetch_runs(self.cfg, pipeline.id)
         selected_run = (
             runs[0]
@@ -118,15 +114,18 @@ class _WebViews:
                 else None
             )
         )
-        step_to_status, step_to_cached_from = (
-            load_step_events(
-                selected_run.run_dir,
-                is_running=(selected_run.status == "running"),
-            )
-            if selected_run is not None
-            else ({}, {})
+        return (
+            runs,
+            selected_run,
+            (
+                load_step_events(
+                    selected_run.run_dir,
+                    is_running=(selected_run.status == "running"),
+                )
+                if selected_run is not None
+                else StepEvents()
+            ),
         )
-        return runs, selected_run, step_to_status, step_to_cached_from
 
     def fetch_pipeline(
         self,
@@ -159,7 +158,7 @@ class _WebViews:
         wake_journal: bool = False,
         reset_step_logs: bool = False,
     ) -> StatusUpdate:
-        runs, selected_run, step_to_status, _ = self.fetch_run_snapshot(
+        runs, selected_run, events = self.fetch_run_snapshot(
             pipeline, run_id=run_id, select_latest=select_latest
         )
         return StatusUpdate(
@@ -167,7 +166,8 @@ class _WebViews:
             units=Systemd.fetch_units(pipelines),
             runs=runs,
             run_id=selected_run.run_id if selected_run is not None else None,
-            step_to_status=step_to_status,
+            step_to_status=events.statuses,
+            step_to_notification=events.notifications,
             selected_step=(
                 selected_step
                 if (
@@ -239,21 +239,21 @@ class _WebViews:
         run_id: str | None = None,
         step_name: str | None = None,
     ) -> PipelineDetail:
-        runs, selected_run, step_to_status, step_to_cached_from = (
-            self.fetch_run_snapshot(pipeline, run_id=run_id)
-        )
+        runs, selected_run, events = self.fetch_run_snapshot(pipeline, run_id=run_id)
         return PipelineDetail(
             pipeline=pipeline,
             units=units,
             runs=runs,
             run_id=selected_run.run_id if selected_run is not None else None,
-            step_to_status=step_to_status,
+            step_to_status=events.statuses,
+            step_to_notification=events.notifications,
             step_logs=(
                 read_step_logs(
                     selected_run.run_dir,
                     step_name,
-                    step_to_status.get(step_name),
-                    cached_from=step_to_cached_from.get(step_name),
+                    events.statuses.get(step_name),
+                    cached_from=events.cached_from.get(step_name),
+                    notification=events.notifications.get(step_name),
                 )
                 if (
                     step_name is not None
@@ -510,15 +510,14 @@ def create_app(cfg: WebConfig) -> LudicApp:
         if step is not None and step not in pipeline.step_map:
             return _not_found(f"Unknown step {step!r} on pipeline {pipeline_id!r}")
 
-        runs, selected_run, step_to_status, step_to_cached_from = (
-            views.fetch_run_snapshot(pipeline, run_id=run_id)
-        )
+        runs, selected_run, events = views.fetch_run_snapshot(pipeline, run_id=run_id)
         if step is None:
             return StepLogsUpdate(
                 pipeline=pipeline,
                 runs=runs,
                 run_id=selected_run.run_id if selected_run is not None else None,
-                step_to_status=step_to_status,
+                step_to_status=events.statuses,
+                step_to_notification=events.notifications,
             )
 
         if selected_run is None:
@@ -526,7 +525,8 @@ def create_app(cfg: WebConfig) -> LudicApp:
                 pipeline=pipeline,
                 runs=runs,
                 run_id=None,
-                step_to_status=step_to_status,
+                step_to_status=events.statuses,
+                step_to_notification=events.notifications,
                 message=(
                     f"Run {run_id!r} not found for {pipeline.id}."
                     if run_id is not None
@@ -540,12 +540,14 @@ def create_app(cfg: WebConfig) -> LudicApp:
             pipeline=pipeline,
             runs=runs,
             run_id=selected_run.run_id,
-            step_to_status=step_to_status,
+            step_to_status=events.statuses,
+            step_to_notification=events.notifications,
             step_logs=read_step_logs(
                 selected_run.run_dir,
                 step,
-                step_to_status.get(step),
-                cached_from=step_to_cached_from.get(step),
+                events.statuses.get(step),
+                cached_from=events.cached_from.get(step),
+                notification=events.notifications.get(step),
             ),
         )
 

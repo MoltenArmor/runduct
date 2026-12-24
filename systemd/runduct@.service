@@ -22,6 +22,7 @@ ConditionPathIsDirectory=/<path-to>/pipelines/%i
 
 [Service]
 Type=oneshot
+NotifyAccess=main
 User=runduct
 ExecStart=/<path-to>/runduct run --no-capture /<path-to>/pipelines/%i
 

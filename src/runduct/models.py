@@ -42,6 +42,7 @@ class RunStatus(StrEnum):
 class Event(StrEnum):
     RUN_STARTED = "run_started"
     STEP_STARTED = "step_started"
+    STEP_NOTIFY = "step_notify"
     STEP_RETRY = "step_retry"
     STEP_CACHED = "step_cached"
     STEP_FINISHED = "step_finished"

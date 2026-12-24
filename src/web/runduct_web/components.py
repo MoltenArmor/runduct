@@ -647,6 +647,7 @@ class StepCardAttrs(Attrs):
     pipeline_kind: PipelineKind
     step: StepView
     status: NotRequired[str | None]
+    notification: NotRequired[str | None]
     run_id: NotRequired[str | None]
     selected: NotRequired[bool]
 
@@ -654,17 +655,24 @@ class StepCardAttrs(Attrs):
 class StepCard(Component[NoChildren, StepCardAttrs]):
     @override
     def render(self) -> Box:
-        step, status, run_id, selected = (
+        step, status, notification, run_id, selected = (
             self.attrs["step"],
             self.attrs.get("status"),
+            self.attrs.get("notification"),
             self.attrs.get("run_id"),
             bool(self.attrs.get("selected")),
         )
         pid, sname = _url_id(self.attrs["pipeline_id"]), _url_id(step.name)
 
+        label = step.name
+        if status is not None and notification:
+            label = f"{step.name} ({status}: {notification})"
+        elif detail := (status or notification):
+            label = f"{step.name} ({detail})"
+
         buttons: list[AnyChildren] = [
             _status_button_cls(status, selected=selected)(
-                f"{step.name} ({status})" if status is not None else step.name,
+                label,
                 classes=["small"],
                 hx_get=f"/pipelines/{pid}/step-logs{_qs(run_id=run_id, step=None if selected else step.name)}",
                 hx_target="#step-logs",
@@ -732,6 +740,7 @@ class TopologyPanelAttrs(Attrs):
     runs: tuple[RunView, ...]
     run_id: NotRequired[str | None]
     step_to_status: Mapping[str, str]
+    step_to_notification: Mapping[str, str]
     selected_step: NotRequired[str | None]
     oob: NotRequired[bool]
 
@@ -739,11 +748,19 @@ class TopologyPanelAttrs(Attrs):
 class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
     @override
     def render(self) -> Stack:
-        pipeline, runs, run_id, step_to_status, selected_step = (
+        (
+            pipeline,
+            runs,
+            run_id,
+            step_to_status,
+            step_to_notification,
+            selected_step,
+        ) = (
             self.attrs["pipeline"],
             self.attrs["runs"],
             self.attrs.get("run_id"),
             self.attrs["step_to_status"],
+            self.attrs["step_to_notification"],
             self.attrs.get("selected_step"),
         )
         pid = _url_id(pipeline.id)
@@ -820,6 +837,7 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                             pipeline_kind=pipeline.kind,
                             step=step,
                             status=step_to_status.get(step.name),
+                            notification=step_to_notification.get(step.name),
                             run_id=run_id,
                             selected=(step.name == selected_step),
                         )
@@ -887,6 +905,9 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
                         f"from={step_logs.cached_from}"
                         if step_logs.cached_from is not None
                         else None,
+                        f"notification={step_logs.notification}"
+                        if step_logs.notification is not None
+                        else None,
                     )
                     if part is not None
                 )
@@ -943,6 +964,7 @@ class StepLogsUpdateAttrs(Attrs):
     runs: tuple[RunView, ...]
     run_id: NotRequired[str | None]
     step_to_status: Mapping[str, str]
+    step_to_notification: Mapping[str, str]
     step_logs: NotRequired[StepLogs | None]
     message: NotRequired[str | None]
 
@@ -967,6 +989,7 @@ class StepLogsUpdate(Component[NoChildren, StepLogsUpdateAttrs]):
                 runs=self.attrs["runs"],
                 run_id=run_id,
                 step_to_status=self.attrs["step_to_status"],
+                step_to_notification=self.attrs["step_to_notification"],
                 selected_step=step_logs.step if step_logs is not None else None,
                 oob=True,
             ),
@@ -1092,6 +1115,7 @@ class StatusUpdateAttrs(Attrs):
     runs: tuple[RunView, ...]
     run_id: NotRequired[str | None]
     step_to_status: Mapping[str, str]
+    step_to_notification: Mapping[str, str]
     selected_step: NotRequired[str | None]
     pipelines: tuple[PipelineView, ...]
     action_error: NotRequired[str | None]
@@ -1127,6 +1151,7 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
                 runs=runs,
                 run_id=run_id,
                 step_to_status=self.attrs["step_to_status"],
+                step_to_notification=self.attrs["step_to_notification"],
                 selected_step=self.attrs.get("selected_step"),
                 oob=True,
             ),
@@ -1158,6 +1183,7 @@ class PipelineDetailAttrs(Attrs):
     runs: tuple[RunView, ...]
     run_id: NotRequired[str | None]
     step_to_status: Mapping[str, str]
+    step_to_notification: Mapping[str, str]
     step_logs: NotRequired[StepLogs | None]
     env_pairs: tuple[tuple[str, str | None], ...]
     run_env: NotRequired[Mapping[str, str]]
@@ -1196,6 +1222,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                     runs=runs,
                     run_id=run_id,
                     step_to_status=self.attrs["step_to_status"],
+                    step_to_notification=self.attrs["step_to_notification"],
                     selected_step=step_logs.step if step_logs is not None else None,
                 ),
                 StepLogsPanel(

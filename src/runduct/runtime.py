@@ -14,6 +14,7 @@ from collections.abc import Callable, Generator, Iterable, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import IO, Self
 
 from runduct.models import (
@@ -73,6 +74,13 @@ def _format_human(event: Event, fields: Mapping[str, JSON]) -> str:
                 else ""
             )
             return f"[{ts}] START {fields['step']}{suffix}"
+        case Event.STEP_NOTIFY:
+            msg = str(fields["message"])
+            return (
+                f"[{ts}] NOTIFY {fields['step']}: {msg}"
+                if msg
+                else f"[{ts}] NOTIFY {fields['step']} (cleared)"
+            )
         case Event.STEP_RETRY:
             return (
                 f"[{ts}] RETRY {fields['step']} "
@@ -248,7 +256,68 @@ def build_step_env(
         "RUNDUCT_STEP_DIR": str(step.root),
         "RUNDUCT_WORK_DIR": str(layout.step_work_dir(step.name)),
         "RUNDUCT_CACHE_DIR": str(layout.step_cache_dir(step.name)),
+        "RUNDUCT_NOTIFY": str(layout.notify_file(step.name)),
     }
+
+
+@contextmanager
+def open_notify_pipe(
+    step_name: str,
+    layout: RunLayout,
+    sink: EventSink,
+) -> Generator[Path, None, None]:
+    """Create a per-step FIFO sideband channel for RUNDUCT_NOTIFY notifications."""
+    fifo = layout.notify_file(step_name)
+    fifo.parent.mkdir(parents=True, exist_ok=True)
+    fifo.unlink(missing_ok=True)
+    os.mkfifo(fifo, 0o600)
+
+    def emit(raw: bytes, *, overflow: bool) -> None:
+        if overflow:
+            msg = "Warning: message too long."
+        else:
+            msg = raw.decode("utf-8", errors="replace").strip()
+            if len(msg) > 64:
+                msg = "Warning: message too long."
+        sink.emit(Event.STEP_NOTIFY, step=step_name, message=msg)
+        _sd_notify(
+            f"STATUS={step_name}: {msg}" if msg else f"STATUS=run_id={layout.run_id}"
+        )
+
+    def reader(fd: int) -> None:
+        with open(fd, "rb") as fp:
+            overflow = False
+            while raw := fp.readline(4097):
+                if len(raw) > 4096 and not raw.endswith(b"\n"):
+                    overflow = True
+                    continue
+                emit(raw, overflow=overflow or len(raw) > 4096)
+                overflow = False
+            if overflow:
+                emit(b"", overflow=True)
+
+    r_fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        w_fd = os.open(fifo, os.O_WRONLY | os.O_CLOEXEC)
+    except BaseException:
+        os.close(r_fd)
+        fifo.unlink(missing_ok=True)
+        raise
+
+    os.set_blocking(r_fd, True)
+    thread = threading.Thread(
+        target=reader,
+        args=(r_fd,),
+        name=f"notify-{step_name}",
+        daemon=True,
+    )
+    thread.start()
+    try:
+        yield fifo
+    finally:
+        os.close(w_fd)
+        thread.join(timeout=0.5)
+        fifo.unlink(missing_ok=True)
 
 
 def wait_proc(
@@ -331,6 +400,7 @@ def run_step(
 
         mode = "wb" if attempt == 1 else "ab"
         with ExitStack() as stack:
+            stack.enter_context(open_notify_pipe(step.name, layout, sink))
             proc = subprocess.Popen(
                 [str(step.entry)],
                 cwd=work_dir,
