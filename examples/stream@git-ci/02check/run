@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cmd="${CHECK_CMD:-git log -1 --oneline}"
+
+while IFS=$'\t' read -r sha src_dir; do
+    echo "=== check @ ${sha:0:8}: ${cmd} ==="
+    rc=0
+    (cd "${src_dir}" && bash -c "${cmd}") || rc=$?
+    echo "=== done @ ${sha:0:8} (rc=${rc}) ==="
+    if [ "${rc}" -eq 0 ]; then
+        printf 'latest: succeeded (%s)\n' "${sha:0:8}" > "${RUNDUCT_NOTIFY}"
+    else
+        printf 'latest: failed (%s)\n' "${sha:0:8}" > "${RUNDUCT_NOTIFY}"
+    fi
+    rm -rf "${src_dir}"
+done

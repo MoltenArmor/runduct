@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cached="${RUNDUCT_CACHE_DIR}/repo"
+
+while IFS= read -r sha; do
+    echo "Pulling ${GIT_REPO} @ ${sha:0:8}" >&2
+    if [ -d "${cached}/.git" ]; then
+        git -C "${cached}" remote set-url origin "${GIT_REPO}"
+        git -C "${cached}" fetch --prune origin >&2
+    else
+        rm -rf "${cached}"
+        git clone -- "${GIT_REPO}" "${cached}" >&2
+    fi
+
+    if ! git -C "${cached}" rev-parse --verify --quiet "${sha}^{commit}" > /dev/null; then
+        git -C "${cached}" fetch --prune origin "${sha}" >&2
+    fi
+    git -C "${cached}" checkout --force --detach "${sha}" >&2
+    git -C "${cached}" clean -fdx >&2
+
+    dest="${RUNDUCT_WORK_DIR}/${sha}"
+    rm -rf "${dest}"
+    cp -a "${cached}" "${dest}"
+    printf '%s\t%s\n' "${sha}" "${dest}"
+done

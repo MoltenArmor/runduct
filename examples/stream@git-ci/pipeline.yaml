@@ -1,0 +1,6 @@
+description: Minimal Git polling CI pipeline (watch -> pull -> check)
+env:
+  - GIT_REPO
+  - GIT_REF: HEAD
+  - INTERVAL: "30"
+  - CHECK_CMD: "git log -1 --oneline"

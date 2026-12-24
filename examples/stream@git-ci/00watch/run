@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${GIT_REPO:?GIT_REPO is required (e.g. --env GIT_REPO=https://github.com/org/repo.git)}"
+ref="${GIT_REF:-HEAD}"
+interval="${INTERVAL:-30}"
+state_file="${RUNDUCT_CACHE_DIR}/last.sha"
+
+last_sha=""
+if [ -f "${state_file}" ]; then
+    last_sha="$(< "${state_file}")"
+fi
+
+quit() {
+    exit 0
+}
+
+trap quit TERM INT
+echo "Watching ${GIT_REPO} (${ref}) every ${interval}s" >&2
+
+while true; do
+    if ! raw="$(git ls-remote "${GIT_REPO}" "${ref}" 2>&1)"; then
+        echo "Warning: git ls-remote failed: ${raw}" >&2
+    elif
+        remote_sha="${raw%%[[:space:]]*}"
+        [[ ! "${remote_sha}" =~ ^[0-9a-f]{40}$ ]]
+    then
+        echo "Warning: ref ${ref} not found on ${GIT_REPO}" >&2
+    elif [ "${remote_sha}" != "${last_sha}" ]; then
+        echo "Detected ${ref} @ ${remote_sha:0:8}" >&2
+        printf '%s\n' "${remote_sha}"
+        last_sha="${remote_sha}"
+        printf '%s\n' "${last_sha}" > "${state_file}"
+    fi
+
+    sleep "${interval}" &
+    wait $! || true
+done
