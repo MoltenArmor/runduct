@@ -231,13 +231,13 @@ Templates in `systemd/` delegate sandboxing to systemd under a dedicated static 
 - `runduct-run-.service.d/`: shared sandbox drop-in for WebUI transient units (`StateDirectory=runduct/%i`, `CacheDirectory=runduct/%i`, `ProtectHome=yes`, `ProtectSystem=strict`, `KillMode=mixed`).
 
 ```bash
-sudo cp -a systemd/userdb/. /etc/userdb/
-sudo systemctl enable --now systemd-userdbd.service
-sudo cp systemd/runduct@.service systemd/runduct-stream@.service /etc/systemd/system/
-sudo cp -a systemd/runduct-run-.service.d /etc/systemd/system/
+cp -a systemd/userdb/. /etc/userdb/
+systemctl enable --now systemd-userdbd.service
+cp systemd/runduct@.service systemd/runduct-stream@.service /etc/systemd/system/
+cp -a systemd/runduct-run-.service.d /etc/systemd/system/
 # Edit /<path-to>/runduct and /<path-to>/pipelines in the templates
-sudo systemctl daemon-reload
-sudo systemctl start runduct@artifact@gpu-train.service
+systemctl daemon-reload
+systemctl start runduct@artifact@gpu-train.service
 ```
 
 - **Per-unit customization**:
@@ -255,8 +255,8 @@ sudo systemctl start runduct@artifact@gpu-train.service
     (Without `RUNDUCT_STATE`, `sudo runduct prune` targets root CLI state under `/var/lib/runduct`.)
   - Full state/cache wipe via `systemctl clean` (refused while the template unit is active; ensure no WebUI transient runs for the same pipeline are active before `--what=state`):
     ```bash
-    sudo systemctl clean --what=cache runduct@artifact@gpu-train.service
-    sudo systemctl clean --what=state runduct@artifact@gpu-train.service  # or --what=cache,state
+    systemctl clean --what=cache runduct@artifact@gpu-train.service
+    systemctl clean --what=state runduct@artifact@gpu-train.service  # or --what=cache,state
     ```
   - Age-based cache expiration (default `14d`): install `systemd/tmpfiles.d/runduct.conf` to `/etc/tmpfiles.d/`.
 
@@ -266,10 +266,10 @@ Standalone Ludic + HTMX WebUI in `src/web/` (`runduct-web`, requires Python `>= 
 
 ```bash
 pip install -e ./src/web
-sudo cp systemd/runduct-web.service /etc/systemd/system/
-sudo cp -a systemd/runduct-run-.service.d /etc/systemd/system/
+cp systemd/runduct-web.service /etc/systemd/system/
+cp -a systemd/runduct-run-.service.d /etc/systemd/system/
 # Edit /<path-to>/runduct-web, /<path-to>/runduct, /<path-to>/pipelines
-sudo systemctl daemon-reload && sudo systemctl enable --now runduct-web.service
+systemctl daemon-reload && systemctl enable --now runduct-web.service
 ```
 
 - **State visibility**:
@@ -292,11 +292,11 @@ Build an immutable read-only EROFS DDI container (`runduct` + `runduct-web` + de
 mkosi build
 # Optional composable tool profiles (git, uv, make, mkosi):
 # mkosi --profile=git,uv,make,mkosi build
-sudo importctl -m import-raw --read-only ./mkosi.output/runduct_0.1.0.raw runduct
-sudo cp systemd/runduct.nspawn /etc/systemd/nspawn/runduct.nspawn
+importctl -m import-raw --read-only ./mkosi.output/runduct_0.1.0.raw runduct
+cp systemd/runduct.nspawn /etc/systemd/nspawn/runduct.nspawn
 # Edit /<path-to>/pipelines in /etc/systemd/nspawn/runduct.nspawn
-sudo mkdir -p /var/lib/runduct /var/cache/runduct
-sudo machinectl enable --now runduct
+mkdir -p /var/lib/runduct /var/cache/runduct
+machinectl enable --now runduct
 ```
 
 - **Base requirement**:
@@ -323,7 +323,7 @@ sudo machinectl enable --now runduct
   - Upload directly from the final step (e.g. object storage, registry, SSH/rsync).
 - **Local export under systemd (`ReadWritePaths=`)**:
   - Because units run with `ProtectSystem=strict`, grant write access to a dedicated export directory via a drop-in:
-    - Static unit: `sudo systemctl edit runduct@<type>@<name>.service`
+    - Static unit: `systemctl edit runduct@<type>@<name>.service`
     - WebUI transient unit: `/etc/systemd/system/runduct-run-<kind>-<name>-.service.d/20-export.conf`
     ```ini
     [Service]
