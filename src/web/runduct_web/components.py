@@ -38,6 +38,7 @@ from ludic.html import (
     header,
     main,
     pre,
+    script,
 )
 from ludic.html import (
     input as html_input,
@@ -174,10 +175,11 @@ class UnitList(Component[NoChildren, UnitListAttrs]):
             id="unit-list",
             hx_get=f"/partials/units{_qs(active=active_id)}",
             hx_trigger="every 5s",
-            hx_swap="outerHTML",
+            hx_swap="morph:outerHTML",
+            hx_sync="body:drop",
         )
         if self.attrs.get("oob"):
-            box.attrs["hx_swap_oob"] = "outerHTML"
+            box.attrs["hx_swap_oob"] = "morph"
         return box
 
 
@@ -200,21 +202,24 @@ class PipelineHeader(Component[NoChildren, PipelineHeaderAttrs]):
                     hx_post=f"/pipelines/{pid}/start{qs}",
                     hx_include="#env-form, #step-logs [name=step]",
                     hx_target="#pipeline-status",
-                    hx_swap="outerHTML",
+                    hx_swap="morph:outerHTML",
+                    hx_sync="body:replace",
                 ),
                 ButtonDanger(
                     "Stop All",
                     hx_post=f"/pipelines/{pid}/stop{qs}",
                     hx_include="#step-logs [name=step]",
                     hx_target="#pipeline-status",
-                    hx_swap="outerHTML",
+                    hx_swap="morph:outerHTML",
+                    hx_sync="body:replace",
                 ),
                 Button(
                     "Refresh",
                     hx_get=f"/pipelines/{pid}/status{qs}",
                     hx_include="#step-logs [name=step]",
                     hx_target="#pipeline-status",
-                    hx_swap="outerHTML",
+                    hx_swap="morph:outerHTML",
+                    hx_sync="body:replace",
                 ),
                 classes=["small"],
             ),
@@ -222,7 +227,7 @@ class PipelineHeader(Component[NoChildren, PipelineHeaderAttrs]):
             classes=["cluster", "justify-space-between", "align-center"],
         )
         if self.attrs.get("oob"):
-            bar.attrs["hx_swap_oob"] = "outerHTML"
+            bar.attrs["hx_swap_oob"] = "morph"
         return bar
 
 
@@ -269,7 +274,8 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
                                     hx_post=f"/pipelines/{pid}/stop{_qs(unit=u.unit, run_id=run_id)}",
                                     hx_include="#step-logs [name=step]",
                                     hx_target="#pipeline-status",
-                                    hx_swap="outerHTML",
+                                    hx_swap="morph:outerHTML",
+                                    hx_sync="body:replace",
                                 ),
                                 classes=[
                                     "cluster",
@@ -324,7 +330,8 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
             panel.attrs["hx_get"] = f"/pipelines/{pid}/status{_qs(run_id=run_id)}"
             panel.attrs["hx_include"] = "#step-logs [name=step]"
             panel.attrs["hx_trigger"] = "every 2s"
-            panel.attrs["hx_swap"] = "outerHTML"
+            panel.attrs["hx_swap"] = "morph:outerHTML"
+            panel.attrs["hx_sync"] = "body:drop"
         return panel
 
 
@@ -677,6 +684,7 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
                 hx_get=f"/pipelines/{pid}/step-logs{_qs(run_id=run_id, step=None if selected else step.name)}",
                 hx_target="#step-logs",
                 hx_swap="outerHTML",
+                hx_sync="body:replace",
             ),
             Button(
                 "Code",
@@ -707,7 +715,8 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
                     hx_post=f"/pipelines/{pid}/steps/{sname}/run{_qs(run_id=run_id)}",
                     hx_include="#env-form, #step-logs [name=step]",
                     hx_target="#pipeline-status",
-                    hx_swap="outerHTML",
+                    hx_swap="morph:outerHTML",
+                    hx_sync="body:replace",
                 )
             )
 
@@ -791,6 +800,7 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                             hx_get=f"/pipelines/{pid}{_qs(run_id=None if r.run_id == run_id else r.run_id)}",
                             hx_target="#main",
                             hx_swap="outerHTML",
+                            hx_sync="body:replace",
                         )
                         for r in runs[:8]
                     ),
@@ -815,6 +825,7 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                                 hx_get=f"/pipelines/{pid}{_qs(run_id=resume_from)}",
                                 hx_target="#main",
                                 hx_swap="outerHTML",
+                                hx_sync="body:replace",
                             )
                             if any(r.run_id == resume_from for r in runs)
                             else Code(resume_from)
@@ -848,7 +859,7 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
 
         panel = Stack(*children, id="topology-panel", classes=["small"])
         if self.attrs.get("oob"):
-            panel.attrs["hx_swap_oob"] = "outerHTML"
+            panel.attrs["hx_swap_oob"] = "morph"
         return panel
 
 
@@ -889,7 +900,7 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
                 )
             box = Box(MessageInfo(msg), id="step-logs")
             if self.attrs.get("oob"):
-                box.attrs["hx_swap_oob"] = "outerHTML"
+                box.attrs["hx_swap_oob"] = "morph"
             return box
 
         pid = _url_id(self.attrs["pipeline_id"])
@@ -925,6 +936,7 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
                         hx_get=f"/pipelines/{pid}{_qs(run_id=step_logs.cached_from, step=step_logs.step)}",
                         hx_target="#main",
                         hx_swap="outerHTML",
+                        hx_sync="body:replace",
                     ),
                     classes=["cluster", "align-center", "small"],
                 )
@@ -952,10 +964,11 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
         box = Box(Stack(*children, classes=["small"]), id="step-logs")
         if step_logs.status == "running":
             box.attrs["hx_get"] = (
-                f"/pipelines/{pid}/step-logs{_qs(run_id=step_logs.run_id, step=step_logs.step)}"
+                f"/pipelines/{pid}/step-logs{_qs(run_id=step_logs.run_id, step=step_logs.step, poll='1')}"
             )
             box.attrs["hx_trigger"] = "every 2s"
-            box.attrs["hx_swap"] = "outerHTML"
+            box.attrs["hx_swap"] = "morph:outerHTML"
+            box.attrs["hx_sync"] = "body:drop"
         return box
 
 
@@ -1013,6 +1026,7 @@ class JournalPoller(Component[NoChildren, JournalPollerAttrs]):
             )
             el.attrs["hx_trigger"] = "every 2s"
             el.attrs["hx_swap"] = "outerHTML"
+            el.attrs["hx_sync"] = "body:drop"
         if self.attrs.get("oob"):
             el.attrs["hx_swap_oob"] = "outerHTML"
         return el
@@ -1121,6 +1135,7 @@ class StatusUpdateAttrs(Attrs):
     action_error: NotRequired[str | None]
     wake_journal: NotRequired[bool]
     reset_step_logs: NotRequired[bool]
+    update_header: NotRequired[bool]
 
 
 class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
@@ -1141,11 +1156,6 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
                 run_id=run_id,
                 action_error=self.attrs.get("action_error"),
             ),
-            PipelineHeader(
-                pipeline_id=pipeline.id,
-                run_id=run_id,
-                oob=True,
-            ),
             TopologyPanel(
                 pipeline=pipeline,
                 runs=runs,
@@ -1162,6 +1172,14 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
                 oob=True,
             ),
         ]
+        if self.attrs.get("update_header", True):
+            items.append(
+                PipelineHeader(
+                    pipeline_id=pipeline.id,
+                    run_id=run_id,
+                    oob=True,
+                )
+            )
         if self.attrs.get("reset_step_logs"):
             items.append(
                 StepLogsPanel(pipeline_id=pipeline.id, run_id=run_id, oob=True)
@@ -1279,7 +1297,12 @@ class Page(ComponentStrict[AnyChildren, AnyChildren, PageAttrs]):
                         ),
                     ),
                     classes=["transparent"],
+                    hx_ext="morph",
                 ),
-                htmx_enabled=True,
+                script(src="https://unpkg.com/htmx.org@2.0.4"),
+                script(
+                    src="https://unpkg.com/idiomorph@0.7.3/dist/idiomorph-ext.min.js"
+                ),
+                htmx_enabled=False,
             ),
         )

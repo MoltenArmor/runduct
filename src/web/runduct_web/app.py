@@ -22,6 +22,7 @@ from runduct_web.components import (
     PipelineTopoContent,
     StatusUpdate,
     StepConfContent,
+    StepLogsPanel,
     StepLogsUpdate,
     StepScriptContent,
     UnitList,
@@ -161,11 +162,12 @@ class _WebViews:
         runs, selected_run, events = self.fetch_run_snapshot(
             pipeline, run_id=run_id, select_latest=select_latest
         )
+        resolved_run_id = selected_run.run_id if selected_run is not None else None
         return StatusUpdate(
             pipeline=pipeline,
             units=Systemd.fetch_units(pipelines),
             runs=runs,
-            run_id=selected_run.run_id if selected_run is not None else None,
+            run_id=resolved_run_id,
             step_to_status=events.statuses,
             step_to_notification=events.notifications,
             selected_step=(
@@ -182,6 +184,7 @@ class _WebViews:
             action_error=action_error,
             wake_journal=wake_journal,
             reset_step_logs=reset_step_logs,
+            update_header=(select_latest or resolved_run_id != run_id),
         )
 
     def dispatch_start(
@@ -498,14 +501,15 @@ def create_app(cfg: WebConfig) -> LudicApp:
     def step_logs(
         request: Request,
         pipeline_id: str,
-    ) -> StepLogsUpdate | LudicResponse:
+    ) -> StepLogsUpdate | StepLogsPanel | LudicResponse:
         _, pipeline = views.fetch_pipeline(pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
 
-        run_id, step = (
+        run_id, step, is_poll = (
             _get_query_param(request, "run_id"),
             _get_query_param(request, "step"),
+            _get_query_param(request, "poll") == "1",
         )
         if step is not None and step not in pipeline.step_map:
             return _not_found(f"Unknown step {step!r} on pipeline {pipeline_id!r}")
@@ -536,19 +540,27 @@ def create_app(cfg: WebConfig) -> LudicApp:
                 ),
             )
 
+        logs = read_step_logs(
+            selected_run.run_dir,
+            step,
+            events.statuses.get(step),
+            cached_from=events.cached_from.get(step),
+            notification=events.notifications.get(step),
+        )
+        if is_poll:
+            return StepLogsPanel(
+                pipeline_id=pipeline.id,
+                run_id=selected_run.run_id,
+                step_logs=logs,
+            )
+
         return StepLogsUpdate(
             pipeline=pipeline,
             runs=runs,
             run_id=selected_run.run_id,
             step_to_status=events.statuses,
             step_to_notification=events.notifications,
-            step_logs=read_step_logs(
-                selected_run.run_dir,
-                step,
-                events.statuses.get(step),
-                cached_from=events.cached_from.get(step),
-                notification=events.notifications.get(step),
-            ),
+            step_logs=logs,
         )
 
     @app.get("/pipelines/{pipeline_id}/steps/{step}/script")
