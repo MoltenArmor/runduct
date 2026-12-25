@@ -251,6 +251,7 @@ def _prune_runs_dir(
             if ref not in keep_names and (runs_dir / ref).is_dir():
                 keep_names.add(ref)
                 queue.append(ref)
+    del queue, runs_root
 
     removed = tuple(
         sorted(
@@ -472,8 +473,14 @@ def resolve_run(
         raise ValueError(f"Invalid run_id {run_id!r} for pipeline {pipeline_id!r}")
 
     if run_id == "latest":
-        if runs_dir.is_dir() and (
-            latest := max(_iter_run_dirs(runs_dir), key=lambda p: p.name, default=None)
+        if (
+            runs_dir.is_dir()
+            and (
+                latest := max(
+                    _iter_run_dirs(runs_dir), key=lambda p: p.name, default=None
+                )
+            )
+            is not None
         ):
             return latest
         raise FileNotFoundError(f"No previous runs found to resume for {pipeline_id}")

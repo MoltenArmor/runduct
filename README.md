@@ -283,6 +283,15 @@ systemctl daemon-reload && systemctl enable --now runduct-web.service
   - Interactive key/value editor prefilled with read-only keys and defaults from `pipeline.yaml` `env`.
   - Supports **Add** / **Delete** for custom entries and `\n` / `\\` escape decoding.
   - Blank values are ignored; non-empty values are injected as `RUNDUCT_OVERRIDE_ENV` via `--setenv`.
+- **Transport & Basic Auth**:
+  - TCP by default (`--host` / `--port`), or Unix domain socket via `--uds <path>` (`RUNDUCT_WEB_UDS`) to keep the control plane off TCP and grant access selectively via systemd `InaccessiblePaths=` / `BindPaths=` or a reverse proxy / `systemd-socket-proxyd`.
+  - Optional HTTP Basic Auth via `--auth-file <path>` (`RUNDUCT_WEB_AUTH_FILE`, e.g. systemd `LoadCredential=`) or `RUNDUCT_WEB_AUTH=user:password`, protecting both UI and `/api/*`.
+- **REST API** (opt-in via `--enable-api` or `RUNDUCT_WEB_ENABLE_API=1`, served on the same socket):
+  - `GET /api/pipelines`, `GET /api/pipelines/{id}`
+  - `POST /api/pipelines/{id}/run` (JSON `{env, step, resume}`; `202` accepted / `409` concurrency limit)
+  - `POST /api/pipelines/{id}/stop` (optional JSON `{unit}`)
+  - `GET /api/pipelines/{id}/runs`, `GET /api/pipelines/{id}/runs/{run_id}`
+  - `GET /api/pipelines/{id}/runs/{run_id}/steps/{step}/logs`
 
 ## Container (mkosi / nspawn)
 

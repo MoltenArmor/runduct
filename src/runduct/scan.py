@@ -180,7 +180,6 @@ def _build_steps(
     default_retries: int = 0,
 ) -> tuple[StepSpec, ...]:
     if (raw_steps := conf.get("steps")) is None:
-        last = len(scanned) - 1
         return tuple(
             StepSpec(
                 name=name,
@@ -190,7 +189,7 @@ def _build_steps(
                 outputs=(
                     ("default",)
                     if kind is PipelineKind.ARTIFACT
-                    or (kind is PipelineKind.STREAM and idx < last)
+                    or (kind is PipelineKind.STREAM and idx < len(scanned) - 1)
                     else ()
                 ),
                 inputs=(
@@ -276,15 +275,13 @@ def _build_steps(
                 f"needs of step {name!r} references unknown steps: {sorted(missing)}"
             )
         # Consuming an artifact/stream implicitly adds a dependency (preserving order).
-        needs = tuple(
-            dict.fromkeys((*explicit_needs, *(ref.step for ref in inputs.values())))
-        )
-
         return StepSpec(
             name=name,
             root=step_dir,
             entry=entry,
-            needs=needs,
+            needs=tuple(
+                dict.fromkeys((*explicit_needs, *(ref.step for ref in inputs.values())))
+            ),
             outputs=outputs,
             inputs=inputs,
             timeout=(
@@ -333,7 +330,7 @@ def scan_pipeline(root: Path) -> PipelineSpec:
             raise ValueError(
                 f"Multiple pipeline configs found: {', '.join(map(str, err))}"
             )
-    conf = load_yaml(config_path) if config_path else PipelineYamlConf()
+    conf = load_yaml(config_path) if config_path is not None else PipelineYamlConf()
 
     tmp: object = conf.get("description")
     if tmp is None:

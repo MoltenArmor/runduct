@@ -68,12 +68,10 @@ def _format_human(event: Event, fields: Mapping[str, JSON]) -> str:
                 parts.append(f"resume={r}")
             return f"[{ts}] RUN   {fields['pipeline_id']} ({', '.join(parts)})"
         case Event.STEP_STARTED:
-            suffix = (
-                f" (attempt {a})"
-                if (a := fields.get("attempt")) is not None and a != 1
-                else ""
+            return (
+                f"[{ts}] START {fields['step']}"
+                f"{f' (attempt {a})' if (a := fields.get('attempt')) is not None and a != 1 else ''}"
             )
-            return f"[{ts}] START {fields['step']}{suffix}"
         case Event.STEP_NOTIFY:
             msg = str(fields["message"])
             return (
@@ -343,7 +341,15 @@ def finish_step(
     sink: EventSink,
 ) -> StepResult:
     """Build a StepResult and emit the corresponding STEP_FINISHED event."""
-    result = StepResult(
+    sink.emit(
+        Event.STEP_FINISHED,
+        step=step.name,
+        status=str(status),
+        exit_code=exit_code,
+        attempts=attempts,
+        duration=round(duration, 4),
+    )
+    return StepResult(
         name=step.name,
         status=status,
         exit_code=exit_code,
@@ -352,15 +358,6 @@ def finish_step(
         stdout_file=layout.stdout_file(step.name),
         stderr_file=layout.stderr_file(step.name),
     )
-    sink.emit(
-        Event.STEP_FINISHED,
-        step=step.name,
-        status=str(result.status),
-        exit_code=result.exit_code,
-        attempts=result.attempts,
-        duration=round(result.duration, 4),
-    )
-    return result
 
 
 def run_step(

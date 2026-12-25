@@ -134,32 +134,33 @@ class Systemd:
     ) -> str:
         """Start an isolated transient run via `systemd-run --service-type=notify`."""
         unit = pipeline.generate_transient_unit()
-        cmd = (
-            "systemd-run",
-            "--system",
-            "--collect",
-            f"--unit={unit}",
-            f"--description=runduct pipeline ({pipeline.id})",
-            "--service-type=notify",
-            f"--property=StateDirectory=runduct/{pipeline.id}",
-            f"--property=CacheDirectory=runduct/{pipeline.id}",
-            *(
-                (
-                    f"--setenv=RUNDUCT_OVERRIDE_ENV={json.dumps(dict(override_env), ensure_ascii=True)}",
-                )
-                if override_env
-                else ()
-            ),
-            "--",
-            cfg.runduct_bin,
-            "run",
-            str(pipeline.root),
-            *(("--step", step) if step is not None else ()),
-            *(("--resume", resume) if resume is not None else ()),
-        )
-
         try:
-            proc = _run_cmd(cmd, timeout=15.0)
+            proc = _run_cmd(
+                (
+                    "systemd-run",
+                    "--system",
+                    "--collect",
+                    f"--unit={unit}",
+                    f"--description=runduct pipeline ({pipeline.id})",
+                    "--service-type=notify",
+                    f"--property=StateDirectory=runduct/{pipeline.id}",
+                    f"--property=CacheDirectory=runduct/{pipeline.id}",
+                    *(
+                        (
+                            f"--setenv=RUNDUCT_OVERRIDE_ENV={json.dumps(dict(override_env), ensure_ascii=True)}",
+                        )
+                        if override_env
+                        else ()
+                    ),
+                    "--",
+                    cfg.runduct_bin,
+                    "run",
+                    str(pipeline.root),
+                    *(("--step", step) if step is not None else ()),
+                    *(("--resume", resume) if resume is not None else ()),
+                ),
+                timeout=15.0,
+            )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise RuntimeError(str(exc)) from exc
 
@@ -168,7 +169,7 @@ class Systemd:
                 [
                     msg
                     for e in cls.fetch_journal((unit,), lines=10).entries
-                    if e.message and (msg := e.message.strip())
+                    if e.message is not None and (msg := e.message.strip())
                 ],
                 proc.stderr.strip() or f"systemd-run exited with {proc.returncode}",
             )

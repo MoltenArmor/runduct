@@ -65,8 +65,11 @@ def _url_id(pipeline_id: str) -> str:
 
 
 def _qs(**params: str | None) -> str:
-    filtered = {k: v for k, v in params.items() if v is not None}
-    return f"?{urlencode(filtered)}" if filtered else ""
+    return (
+        f"?{urlencode(q)}"
+        if (q := {k: v for k, v in params.items() if v is not None})
+        else ""
+    )
 
 
 def _format_conf_key(key: str) -> str:
@@ -1172,7 +1175,7 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
                 oob=True,
             ),
         ]
-        if self.attrs.get("update_header", True):
+        if self.attrs.get("update_header") is not False:
             items.append(
                 PipelineHeader(
                     pipeline_id=pipeline.id,

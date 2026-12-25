@@ -2,15 +2,23 @@
 """Ludic ASGI application and CLI entrypoint for runduct-web."""
 
 import argparse
+import base64
+import hmac
+import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 from urllib.parse import parse_qs
 
 from ludic.catalog.messages import MessageDanger, Title
 from ludic.web import LudicApp, LudicResponse, Request
 from ludic.web.responses import Response
+from starlette.datastructures import Headers
+from starlette.middleware import Middleware
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from runduct_web.components import (
     EmptyMain,
@@ -46,6 +54,12 @@ from runduct_web.sources import (
     read_step_logs,
     read_step_script,
 )
+
+
+def _getenv_safe(name: str) -> str | None:
+    if (raw := os.getenv(name)) is None:
+        return None
+    return v if (v := raw.strip()) else None
 
 
 def _is_fragment_request(request: Request) -> bool:
@@ -92,6 +106,111 @@ def _not_found(detail: str) -> LudicResponse:
         MessageDanger(Title("Not found"), detail),
         status_code=404,
     )
+
+
+def _api_error(detail: str, *, status_code: int) -> JSONResponse:
+    return JSONResponse({"error": detail}, status_code=status_code)
+
+
+def _parse_basic_auth(raw: str) -> tuple[str, str]:
+    user, sep, password = raw.rstrip("\r\n").partition(":")
+    if not sep or not user or not password:
+        raise ValueError("Basic auth credentials must be 'user:password'")
+    return user, password
+
+
+def _is_authorized(header: str | None, expected: tuple[str, str]) -> bool:
+    if header is None:
+        return False
+    scheme, sep, token = header.partition(" ")
+    if not sep or scheme.lower() != "basic":
+        return False
+    try:
+        user, sep, password = (
+            base64.b64decode(token.strip(), validate=True)
+            .decode("utf-8")
+            .partition(":")
+        )
+    except ValueError, UnicodeDecodeError:
+        return False
+    return (
+        bool(sep)
+        and hmac.compare_digest(user, expected[0])
+        and hmac.compare_digest(password, expected[1])
+    )
+
+
+class _BasicAuthMiddleware:
+    def __init__(self, app: ASGIApp, *, auth: tuple[str, str]) -> None:
+        self.app, self.auth = app, auth
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and not _is_authorized(
+            Headers(scope=scope).get("authorization"), self.auth
+        ):
+            headers = {"WWW-Authenticate": 'Basic realm="runduct"'}
+            await (
+                JSONResponse(
+                    {"error": "Authentication required"},
+                    status_code=401,
+                    headers=headers,
+                )
+                if scope["path"].startswith("/api/")
+                else Response(
+                    "Authentication required",
+                    status_code=401,
+                    headers=headers,
+                )
+            )(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+async def _read_json_object(request: Request) -> Mapping[str, object]:
+    if not (raw := await request.body()).strip():
+        return {}
+    try:
+        data = cast(object, json.loads(raw))
+    except ValueError as exc:
+        raise ValueError(f"Invalid JSON body: {exc}") from exc
+    if not isinstance(data, dict):
+        raise TypeError("Request body must be a JSON object")
+    return cast(dict[str, object], data)
+
+
+def _parse_api_env(raw: object) -> Mapping[str, str]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise TypeError("'env' must be a JSON object")
+    env: dict[str, str] = {}
+    seen: set[str] = set()
+    for raw_key, val in cast(dict[object, object], raw).items():
+        if not isinstance(raw_key, str):
+            raise TypeError("Environment variable names must be strings")
+        if not isinstance(val, str):
+            raise TypeError(
+                f"Environment variable value for {raw_key!r} must be a string"
+            )
+        if not (key := raw_key.strip()):
+            raise ValueError("Environment variable name cannot be empty")
+        if "=" in key or "\0" in key:
+            raise ValueError(f"Invalid environment variable name: {key!r}")
+        if key in seen:
+            raise ValueError(f"Duplicate environment variable name: {key!r}")
+        seen.add(key)
+        if not val:
+            continue
+        env[key] = val
+    return env
+
+
+def _parse_optional_str(body: Mapping[str, object], key: str) -> str | None:
+    if (val := body.get(key)) is None:
+        return None
+    if not isinstance(val, str):
+        raise TypeError(f"'{key}' must be a string")
+    return v if (v := val.strip()) else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,7 +334,7 @@ class _WebViews:
                 pipeline,
                 step=step,
                 resume=resume,
-                override_env=override_env or None,
+                override_env=override_env if override_env else None,
             )
         except RuntimeError as exc:
             return self.build_status_update(
@@ -296,7 +415,16 @@ class _WebViews:
 
 def create_app(cfg: WebConfig) -> LudicApp:
     """Build a stateless LudicApp bound to a fixed pipelines directory."""
-    app, views = LudicApp(), _WebViews(cfg)
+    app, views = (
+        LudicApp(
+            middleware=(
+                [Middleware(_BasicAuthMiddleware, auth=cfg.auth)]
+                if cfg.auth is not None
+                else None
+            )
+        ),
+        _WebViews(cfg),
+    )
 
     @app.get("/")
     def index() -> Page:
@@ -614,6 +742,220 @@ def create_app(cfg: WebConfig) -> LudicApp:
             is_busy=is_busy,
         )
 
+    if cfg.enable_api:
+
+        @app.get("/api/pipelines")
+        def api_list_pipelines() -> JSONResponse:
+            try:
+                pipelines = fetch_pipelines(cfg)
+            except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                return _api_error(str(exc), status_code=500)
+            units = Systemd.fetch_units(pipelines)
+            return JSONResponse(
+                {
+                    "pipelines": [
+                        {
+                            **p.to_json(),
+                            "active_units": [
+                                u.to_json() for u in units.for_pipeline(p.id)
+                            ],
+                        }
+                        for p in pipelines
+                    ],
+                    "systemd_error": units.error,
+                }
+            )
+
+        @app.get("/api/pipelines/{pipeline_id}")
+        def api_get_pipeline(pipeline_id: str) -> JSONResponse:
+            _, pipeline = views.fetch_pipeline(pipeline_id)
+            if pipeline is None:
+                return _api_error(f"Unknown pipeline: {pipeline_id}", status_code=404)
+            units = Systemd.fetch_units((pipeline,))
+            return JSONResponse(
+                {
+                    **pipeline.to_json(),
+                    "active_units": [
+                        u.to_json() for u in units.for_pipeline(pipeline.id)
+                    ],
+                    "systemd_error": units.error,
+                }
+            )
+
+        @app.post("/api/pipelines/{pipeline_id}/run")
+        async def api_run_pipeline(request: Request, pipeline_id: str) -> JSONResponse:
+            _, pipeline = views.fetch_pipeline(pipeline_id)
+            if pipeline is None:
+                return _api_error(f"Unknown pipeline: {pipeline_id}", status_code=404)
+            try:
+                body = await _read_json_object(request)
+                if unknown := sorted(set(body) - {"env", "step", "resume"}):
+                    raise ValueError(f"Unknown fields: {', '.join(unknown)}")
+                override_env, step, resume = (
+                    _parse_api_env(body.get("env")),
+                    _parse_optional_str(body, "step"),
+                    _parse_optional_str(body, "resume"),
+                )
+            except (ValueError, TypeError) as exc:
+                return _api_error(str(exc), status_code=400)
+
+            if resume is not None and pipeline.kind is not PipelineKind.ARTIFACT:
+                return _api_error(
+                    f"{pipeline.kind} pipelines do not support 'resume'",
+                    status_code=400,
+                )
+            if step is not None:
+                if pipeline.kind is PipelineKind.STREAM:
+                    return _api_error(
+                        "stream pipelines do not support single-step execution",
+                        status_code=400,
+                    )
+                if (step_view := pipeline.step_map.get(step)) is None:
+                    return _api_error(
+                        f"Unknown step {step!r} on pipeline {pipeline.id!r}",
+                        status_code=404,
+                    )
+                if (
+                    pipeline.kind is PipelineKind.ARTIFACT
+                    and step_view.inputs
+                    and resume is None
+                ):
+                    return _api_error(
+                        f"Step {step!r} requires upstream inputs; provide 'resume'",
+                        status_code=400,
+                    )
+
+            try:
+                unit = Systemd.start_run(
+                    cfg,
+                    pipeline,
+                    step=step,
+                    resume=resume,
+                    override_env=override_env if override_env else None,
+                )
+            except RuntimeError as exc:
+                msg = str(exc)
+                return _api_error(
+                    msg,
+                    status_code=409 if "reached concurrency limit" in msg else 500,
+                )
+
+            return JSONResponse(
+                {"pipeline_id": pipeline.id, "unit": unit},
+                status_code=202,
+            )
+
+        @app.post("/api/pipelines/{pipeline_id}/stop")
+        async def api_stop_pipeline(request: Request, pipeline_id: str) -> JSONResponse:
+            _, pipeline = views.fetch_pipeline(pipeline_id)
+            if pipeline is None:
+                return _api_error(f"Unknown pipeline: {pipeline_id}", status_code=404)
+            try:
+                body = await _read_json_object(request)
+                if unknown := sorted(set(body) - {"unit"}):
+                    raise ValueError(f"Unknown fields: {', '.join(unknown)}")
+                unit = _parse_optional_str(body, "unit")
+            except (ValueError, TypeError) as exc:
+                return _api_error(str(exc), status_code=400)
+
+            if unit is not None:
+                if not pipeline.matches_unit(unit):
+                    return _api_error(
+                        f"Unit {unit!r} does not belong to {pipeline.id}",
+                        status_code=400,
+                    )
+                targets: tuple[str, ...] = (unit,)
+            else:
+                snapshot = Systemd.fetch_units((pipeline,))
+                if snapshot.error is not None:
+                    return _api_error(snapshot.error, status_code=500)
+                targets = tuple(u.unit for u in snapshot.for_pipeline(pipeline.id))
+
+            try:
+                Systemd.stop_units(targets)
+            except RuntimeError as exc:
+                return _api_error(str(exc), status_code=500)
+
+            return JSONResponse(
+                {"pipeline_id": pipeline.id, "stopped_units": list(targets)},
+                status_code=202,
+            )
+
+        @app.get("/api/pipelines/{pipeline_id}/runs")
+        def api_list_runs(pipeline_id: str) -> JSONResponse:
+            _, pipeline = views.fetch_pipeline(pipeline_id)
+            if pipeline is None:
+                return _api_error(f"Unknown pipeline: {pipeline_id}", status_code=404)
+            return JSONResponse(
+                {
+                    "pipeline_id": pipeline.id,
+                    "runs": [r.to_json() for r in fetch_runs(cfg, pipeline.id)],
+                }
+            )
+
+        @app.get("/api/pipelines/{pipeline_id}/runs/{run_id}")
+        def api_get_run(pipeline_id: str, run_id: str) -> JSONResponse:
+            _, pipeline = views.fetch_pipeline(pipeline_id)
+            if pipeline is None:
+                return _api_error(f"Unknown pipeline: {pipeline_id}", status_code=404)
+            _, selected_run, events = views.fetch_run_snapshot(pipeline, run_id=run_id)
+            if selected_run is None:
+                return _api_error(
+                    f"Run {run_id!r} not found for {pipeline.id}",
+                    status_code=404,
+                )
+            return JSONResponse(
+                {
+                    **selected_run.to_json(),
+                    "env": dict(load_run_env(selected_run.run_dir)),
+                    "steps": {
+                        name: {
+                            "status": events.statuses.get(name),
+                            "cached_from": events.cached_from.get(name),
+                            "notification": events.notifications.get(name),
+                        }
+                        for name in dict.fromkeys(
+                            (
+                                *(s.name for s in pipeline.steps),
+                                *events.statuses,
+                                *events.cached_from,
+                                *events.notifications,
+                            )
+                        )
+                    },
+                }
+            )
+
+        @app.get("/api/pipelines/{pipeline_id}/runs/{run_id}/steps/{step}/logs")
+        def api_get_step_logs(
+            pipeline_id: str,
+            run_id: str,
+            step: str,
+        ) -> JSONResponse:
+            _, pipeline = views.fetch_pipeline(pipeline_id)
+            if pipeline is None:
+                return _api_error(f"Unknown pipeline: {pipeline_id}", status_code=404)
+            if step not in pipeline.step_map:
+                return _api_error(
+                    f"Unknown step {step!r} on pipeline {pipeline.id!r}",
+                    status_code=404,
+                )
+            _, selected_run, events = views.fetch_run_snapshot(pipeline, run_id=run_id)
+            if selected_run is None:
+                return _api_error(
+                    f"Run {run_id!r} not found for {pipeline.id}",
+                    status_code=404,
+                )
+            return JSONResponse(
+                read_step_logs(
+                    selected_run.run_dir,
+                    step,
+                    events.statuses.get(step),
+                    cached_from=events.cached_from.get(step),
+                    notification=events.notifications.get(step),
+                ).to_json()
+            )
+
     return app
 
 
@@ -627,51 +969,134 @@ def main() -> None:
     parser.add_argument(
         "pipelines_dir",
         nargs="?",
-        default=os.getenv("RUNDUCT_PIPELINES_DIR"),
+        default=_getenv_safe("RUNDUCT_PIPELINES_DIR"),
         help="Directory containing <type>@<name> pipelines (or set RUNDUCT_PIPELINES_DIR)",
     )
     parser.add_argument(
         "--runduct-bin",
-        default=os.getenv("RUNDUCT_BIN") or "runduct",
+        default=None,
         help="Path to the runduct executable (or set RUNDUCT_BIN)",
     )
     parser.add_argument(
         "--state-base",
-        default=os.getenv("RUNDUCT_STATE_BASE") or "/var/lib/runduct",
+        default=None,
         help="Base directory of per-pipeline state dirs (default: /var/lib/runduct)",
     )
     parser.add_argument(
         "--host",
-        default=os.getenv("RUNDUCT_WEB_HOST") or "127.0.0.1",
-        help="Bind host (default: 127.0.0.1)",
+        default=None,
+        help="Bind TCP host (default: $RUNDUCT_WEB_HOST or 127.0.0.1)",
     )
     parser.add_argument(
         "--port",
         type=int,
-        default=int(os.getenv("RUNDUCT_WEB_PORT") or "8000"),
-        help="Bind port (default: 8000)",
+        default=None,
+        help="Bind TCP port (default: $RUNDUCT_WEB_PORT or 8000)",
+    )
+    parser.add_argument(
+        "--uds",
+        default=_getenv_safe("RUNDUCT_WEB_UDS"),
+        help="Bind Unix domain socket path instead of TCP (or set RUNDUCT_WEB_UDS)",
+    )
+    parser.add_argument(
+        "--auth-file",
+        default=_getenv_safe("RUNDUCT_WEB_AUTH_FILE"),
+        help="Path to file containing HTTP Basic Auth 'user:password' (or set RUNDUCT_WEB_AUTH_FILE / RUNDUCT_WEB_AUTH)",
+    )
+    parser.add_argument(
+        "--enable-api",
+        action="store_true",
+        default=(
+            (v := _getenv_safe("RUNDUCT_WEB_ENABLE_API")) is not None
+            and v.lower() in ("1", "true", "yes")
+        ),
+        help="Enable JSON REST API under /api/* (or set RUNDUCT_WEB_ENABLE_API=1)",
     )
     args = parser.parse_args()
 
-    if not args.pipelines_dir or not str(args.pipelines_dir).strip():
+    uds = v if args.uds is not None and (v := str(args.uds).strip()) else None
+    if uds is not None and (args.host is not None or args.port is not None):
+        parser.error("--uds cannot be combined with --host or --port")
+
+    auth_file, auth_env = (
+        v
+        if args.auth_file is not None and (v := str(args.auth_file).strip())
+        else None,
+        os.getenv("RUNDUCT_WEB_AUTH"),
+    )
+    if auth_file is not None and auth_env is not None:
+        parser.error("--auth-file cannot be combined with RUNDUCT_WEB_AUTH")
+    del parser
+
+    auth: tuple[str, str] | None = None
+    if auth_file is not None:
+        auth = _parse_basic_auth(
+            Path(auth_file).expanduser().read_text(encoding="utf-8")
+        )
+    elif auth_env is not None:
+        auth = _parse_basic_auth(auth_env)
+    del auth_file, auth_env
+
+    if args.pipelines_dir is None or not (tmp := str(args.pipelines_dir).strip()):
         raise ValueError(
             "pipelines_dir is required (pass as argument or set RUNDUCT_PIPELINES_DIR)"
         )
-    pipelines_dir = Path(args.pipelines_dir).expanduser().resolve()
+    pipelines_dir = Path(tmp).expanduser().resolve()
+    del tmp
     if not pipelines_dir.is_dir():
         raise FileNotFoundError(f"Pipelines directory not found: {pipelines_dir}")
 
-    uvicorn.run(
-        create_app(
-            WebConfig(
-                pipelines_dir=pipelines_dir,
-                runduct_bin=args.runduct_bin,
-                state_base=Path(args.state_base).expanduser().resolve(),
+    app = create_app(
+        WebConfig(
+            pipelines_dir=pipelines_dir,
+            runduct_bin=(
+                args.runduct_bin
+                if args.runduct_bin is not None
+                else (
+                    v if (v := _getenv_safe("RUNDUCT_BIN")) is not None else "runduct"
+                )
+            ),
+            state_base=Path(
+                args.state_base
+                if args.state_base is not None
+                else (
+                    v
+                    if (v := _getenv_safe("RUNDUCT_STATE_BASE")) is not None
+                    else "/var/lib/runduct"
+                )
             )
-        ),
-        host=args.host,
-        port=args.port,
+            .expanduser()
+            .resolve(),
+            auth=auth,
+            enable_api=args.enable_api,
+        )
     )
+    del pipelines_dir, auth
+
+    if uds is not None:
+        uvicorn.run(app, uds=str(Path(uds).expanduser()))
+    else:
+        uvicorn.run(
+            app,
+            host=(
+                args.host
+                if args.host is not None
+                else (
+                    v
+                    if (v := _getenv_safe("RUNDUCT_WEB_HOST")) is not None
+                    else "127.0.0.1"
+                )
+            ),
+            port=(
+                args.port
+                if args.port is not None
+                else (
+                    int(v)
+                    if (v := _getenv_safe("RUNDUCT_WEB_PORT")) is not None
+                    else 8000
+                )
+            ),
+        )
 
 
 if __name__ == "__main__":

@@ -78,7 +78,7 @@ def _format_pipelines(specs: tuple[PipelineSpec, ...]) -> str:
     if not specs:
         return "(no pipelines found)"
     return "\n".join(
-        f"{s.id:<28} steps={len(s.steps):<3} mode={'yaml' if s.config_path else 'dir'}  {s.root}"
+        f"{s.id:<28} steps={len(s.steps):<3} mode={'yaml' if s.config_path is not None else 'dir'}  {s.root}"
         for s in specs
     )
 
@@ -87,9 +87,13 @@ def _format_pipeline(spec: PipelineSpec) -> str:
     return "\n".join(
         (
             f"pipeline : {spec.id}",
-            *((f"desc     : {spec.description}",) if spec.description else ()),
+            *(
+                (f"desc     : {spec.description}",)
+                if spec.description is not None
+                else ()
+            ),
             f"root     : {spec.root}",
-            f"config   : {spec.config_path or '(none, lexicographical default)'}",
+            f"config   : {spec.config_path if spec.config_path is not None else '(none, lexicographical default)'}",
             (
                 f"workers  : {spec.max_workers}  fail_fast={spec.fail_fast}"
                 f"{f'  concurrency={spec.concurrency}' if spec.concurrency is not None else ''}"
@@ -214,10 +218,12 @@ def main() -> None:
                 _resolve_override_str(args.resume, "RUNDUCT_OVERRIDE_RESUME"),
                 _resolve_override_str(args.step, "RUNDUCT_OVERRIDE_STEP"),
             )
-            override_env = {
+            tmp = {
                 **_parse_override_env_json(os.getenv("RUNDUCT_OVERRIDE_ENV")),
                 **_parse_cli_env(args.env),
-            } or None
+            }
+            override_env = tmp if tmp else None
+            del tmp
 
             match spec.kind:
                 case PipelineKind.SIMPLE:
@@ -274,14 +280,18 @@ def main() -> None:
                             f"Specify --keep N (or set 'history' in pipeline.yaml) for {spec.id}"
                         )
                     pipeline_id, keep = spec.id, spec.history
+                    del spec
                 else:
                     kind, name = parse_pipeline(p.resolve().name)
                     pipeline_id, keep = f"{kind}@{name}", args.keep
+                    del kind, name
             else:
                 kind, name = parse_pipeline(args.pipeline_dir)
                 if args.keep is None:
                     raise ValueError("--keep N is required when pruning by pipeline ID")
                 pipeline_id, keep = f"{kind}@{name}", args.keep
+                del kind, name
+            del p
 
             removed = prune_runs(pipeline_id, keep)
             remaining = len(load_runs(pipeline_id))

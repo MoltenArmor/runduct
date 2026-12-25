@@ -97,6 +97,8 @@ class WebConfig:
     pipelines_dir: Path
     runduct_bin: str = "runduct"
     state_base: Path = Path("/var/lib/runduct")
+    auth: tuple[str, str] | None = field(default=None, repr=False)
+    enable_api: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +122,16 @@ class StepView:
             timeout=float(t) if (t := raw["timeout"]) is not None else None,
             retries=raw["retries"],
         )
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "needs": list(self.needs),
+            "outputs": list(self.outputs),
+            "inputs": dict(self.inputs),
+            "timeout": self.timeout,
+            "retries": self.retries,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,6 +216,25 @@ class PipelineView:
     def step_map(self) -> Mapping[str, StepView]:
         return {s.name: s for s in self.steps}
 
+    def to_json(self) -> dict[str, object]:
+        return {
+            "id": self.id,
+            "kind": str(self.kind),
+            "name": self.name,
+            "description": self.description,
+            "max_workers": self.max_workers,
+            "concurrency": self.concurrency,
+            "history": self.history,
+            "fail_fast": self.fail_fast,
+            "timeout": self.timeout,
+            "retries": self.retries,
+            "env": [
+                item if isinstance(item, str) else {item[0]: item[1]}
+                for item in self.env
+            ],
+            "steps": [s.to_json() for s in self.steps],
+        }
+
 
 @dataclass(frozen=True, slots=True)
 class UnitState:
@@ -222,6 +253,14 @@ class UnitState:
     @property
     def is_busy(self) -> bool:
         return self.active in ("activating", "active", "deactivating", "reloading")
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "unit": self.unit,
+            "active": self.active,
+            "sub": self.sub,
+            "is_busy": self.is_busy,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,6 +300,17 @@ class RunView:
             resume_from=_strip_or_none(raw.get("resume_from")),
         )
 
+    def to_json(self) -> dict[str, object]:
+        return {
+            "run_id": self.run_id,
+            "pipeline_id": self.pipeline_id,
+            "status": self.status,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "duration": self.duration,
+            "resume_from": self.resume_from,
+        }
+
 
 @dataclass(frozen=True, slots=True)
 class StepEvents:
@@ -281,6 +331,20 @@ class StepLogs:
     stdout_truncated: bool = False
     stderr_truncated: bool = False
     error: str | None = None
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "step": self.step,
+            "run_id": self.run_id,
+            "status": self.status,
+            "cached_from": self.cached_from,
+            "notification": self.notification,
+            "stdout": self.stdout,
+            "stderr": self.stderr,
+            "stdout_truncated": self.stdout_truncated,
+            "stderr_truncated": self.stderr_truncated,
+            "error": self.error,
+        }
 
 
 @dataclass(frozen=True, slots=True)

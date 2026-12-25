@@ -128,7 +128,9 @@ class PipelineSpec:
             "name": self.name,
             "description": self.description,
             "root": str(self.root),
-            "config_path": str(self.config_path) if self.config_path else None,
+            "config_path": (
+                str(self.config_path) if self.config_path is not None else None
+            ),
             "max_workers": self.max_workers,
             "concurrency": self.concurrency,
             "history": self.history,

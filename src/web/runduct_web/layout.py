@@ -242,16 +242,21 @@ class TopologyLayout:
                         )
                     lines.append(f"{trans}{gap}{stage_tag}")
                     if self.ROW_GAP:
-                        next_in = {
-                            col_maps[idx + 1][dst] for _, dst in transitions[idx]
-                        }
-                        next_bypass = {
-                            col_maps[idx + 1][dst]
-                            for _, dst in transitions[idx]
-                            if dst.is_virtual
-                        }
                         lines.extend(
-                            [self._format_rails(next_in, next_bypass, graph_width)]
+                            [
+                                self._format_rails(
+                                    {
+                                        col_maps[idx + 1][dst]
+                                        for _, dst in transitions[idx]
+                                    },
+                                    {
+                                        col_maps[idx + 1][dst]
+                                        for _, dst in transitions[idx]
+                                        if dst.is_virtual
+                                    },
+                                    graph_width,
+                                )
+                            ]
                             * self.ROW_GAP
                         )
                 else:
