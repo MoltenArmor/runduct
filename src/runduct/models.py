@@ -15,10 +15,6 @@ type JSON = dict[str, JSON] | list[JSON] | str | int | float | bool | None
 type EnvItem = str | tuple[str, str]
 
 
-def _format_env(items: tuple[EnvItem, ...]) -> list[JSON]:
-    return [item if isinstance(item, str) else {item[0]: item[1]} for item in items]
-
-
 class PipelineKind(StrEnum):
     SIMPLE = "simple"
     ARTIFACT = "artifact"
@@ -137,7 +133,10 @@ class PipelineSpec:
             "fail_fast": self.fail_fast,
             "timeout": self.timeout,
             "retries": self.retries,
-            "env": _format_env(self.env),
+            "env": [
+                item if isinstance(item, str) else {item[0]: item[1]}
+                for item in self.env
+            ],
             "steps": [s.to_json() for s in self.steps],
         }
 

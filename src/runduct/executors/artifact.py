@@ -107,8 +107,7 @@ def _link_cached_step(
     sink: EventSink,
 ) -> StepResult:
     for out in step.outputs:
-        src = (prev_run_dir / "artifacts" / step.name / out).resolve()
-        if src.is_dir():
+        if (src := (prev_run_dir / "artifacts" / step.name / out).resolve()).is_dir():
             dst = layout.artifact_dir(step.name, out)
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.symlink_to(

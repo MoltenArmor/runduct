@@ -267,6 +267,7 @@ def main() -> None:
                 else args.pipeline_dir
             )
             summaries = load_runs(pipeline_id := f"{kind}@{name}")
+            del kind, name
             if args.json:
                 _write_json([r.to_json() for r in summaries])
             else:

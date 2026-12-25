@@ -227,8 +227,10 @@ def _prune_runs_dir(
     if not runs_dir.is_dir():
         return ()
 
-    runs_root = runs_dir.resolve()
-    all_runs = sorted(_iter_run_dirs(runs_dir), key=lambda p: p.name, reverse=True)
+    runs_root, all_runs = (
+        runs_dir.resolve(),
+        sorted(_iter_run_dirs(runs_dir), key=lambda p: p.name, reverse=True),
+    )
 
     keep_names = {
         *(d.name for d in all_runs[:keep]),

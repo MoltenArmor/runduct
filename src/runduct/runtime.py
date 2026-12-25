@@ -74,10 +74,9 @@ def _format_human(event: Event, fields: Mapping[str, JSON]) -> str:
                 f"{f' (attempt {a})' if (a := fields.get('attempt')) is not None and a != 1 else ''}"
             )
         case Event.STEP_NOTIFY:
-            msg = str(fields["message"])
             return (
                 f"[{ts}] NOTIFY {fields['step']}: {msg}"
-                if msg
+                if (msg := str(fields["message"]))
                 else f"[{ts}] NOTIFY {fields['step']} (cleared)"
             )
         case Event.STEP_RETRY:
@@ -447,8 +446,10 @@ def schedule(
     ctrl: RunCtrl,
 ) -> tuple[StepResult, ...]:
     """Generic concurrent DAG scheduler shared by simple and artifact executors."""
-    step_map = spec.step_map
-    sorter = graphlib.TopologicalSorter({s.name: s.needs for s in spec.steps})
+    step_map, sorter = (
+        spec.step_map,
+        graphlib.TopologicalSorter({s.name: s.needs for s in spec.steps}),
+    )
     sorter.prepare()
 
     step_to_result: dict[str, StepResult] = {}
@@ -582,15 +583,15 @@ def execute_run(
             ctrl.stop()
             steps = ()
 
-        duration = time.monotonic() - t0
-        status = (
+        duration, status = (
+            time.monotonic() - t0,
             RunStatus.SUCCEEDED
             if (
                 not ctrl.is_stopped
                 or (spec.kind is PipelineKind.STREAM and len(steps) == len(spec.steps))
             )
             and all(r.status in OK_STATUSES for r in steps)
-            else RunStatus.FAILED
+            else RunStatus.FAILED,
         )
         sink.emit(
             Event.RUN_FINISHED,

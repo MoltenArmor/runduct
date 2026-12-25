@@ -227,12 +227,14 @@ class TopologyLayout:
                     )
 
             if has_next:
-                stage_tag = f"[Stage {idx + 2}]"
-                trans = self._format_transition(
-                    transitions[idx],
-                    col_map,
-                    col_maps[idx + 1],
-                    graph_width,
+                stage_tag, trans = (
+                    f"[Stage {idx + 2}]",
+                    self._format_transition(
+                        transitions[idx],
+                        col_map,
+                        col_maps[idx + 1],
+                        graph_width,
+                    ),
                 )
                 if _Glyph.HORIZ in trans or _Glyph.JOINT in trans:
                     if self.ROW_GAP:

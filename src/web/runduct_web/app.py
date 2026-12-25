@@ -36,6 +36,7 @@ from runduct_web.components import (
 from runduct_web.models import (
     PipelineKind,
     PipelineView,
+    RunStatus,
     RunView,
     StepEvents,
     StepView,
@@ -231,7 +232,7 @@ class _WebViews:
             (
                 load_step_events(
                     selected_run.run_dir,
-                    is_running=(selected_run.status == "running"),
+                    is_running=(selected_run.status == RunStatus.RUNNING),
                 )
                 if selected_run is not None
                 else StepEvents()
@@ -412,6 +413,7 @@ class AppFactory:
         if (raw_dir := _getenv_safe("RUNDUCT_PIPELINES_DIR")) is None:
             raise ValueError("RUNDUCT_PIPELINES_DIR is required")
         pipelines_dir = Path(raw_dir).expanduser().resolve()
+        del raw_dir
         if not pipelines_dir.is_dir():
             raise FileNotFoundError(f"Pipelines directory not found: {pipelines_dir}")
 
@@ -432,9 +434,10 @@ class AppFactory:
             elif auth_env is not None:
                 auth = _parse_basic_auth(auth_env)
             elif (creds_dir := _getenv_safe("CREDENTIALS_DIRECTORY")) is not None and (
-                cred_file := Path(creds_dir) / "runduct-web-auth"
+                cred := Path(creds_dir) / "runduct-web-auth"
             ).is_file():
-                auth = _parse_basic_auth(cred_file.read_text(encoding="utf-8"))
+                auth = _parse_basic_auth(cred.read_text(encoding="utf-8"))
+            del auth_file, auth_env
 
         return WebConfig(
             pipelines_dir=pipelines_dir,
@@ -674,10 +677,9 @@ class AppFactory:
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
 
-            run_id, step, is_poll = (
+            run_id, step = (
                 _get_query_param(request, "run_id"),
                 _get_query_param(request, "step"),
-                _get_query_param(request, "poll") == "1",
             )
             if step is not None and step not in pipeline.step_map:
                 return _not_found(f"Unknown step {step!r} on pipeline {pipeline_id!r}")
@@ -719,7 +721,7 @@ class AppFactory:
                 cached_from=events.cached_from.get(step),
                 notification=events.notifications.get(step),
             )
-            if is_poll:
+            if _get_query_param(request, "poll") == "1":
                 return StepLogsPanel(
                     pipeline_id=pipeline.id,
                     run_id=selected_run.run_id,
@@ -834,6 +836,7 @@ class AppFactory:
                     _parse_optional_str(body, "step"),
                     _parse_optional_str(body, "resume"),
                 )
+                del body
             except (ValueError, TypeError) as exc:
                 return _api_error(str(exc), status_code=400)
 
@@ -893,6 +896,7 @@ class AppFactory:
                 if unknown := sorted(set(body) - {"unit"}):
                     raise ValueError(f"Unknown fields: {', '.join(unknown)}")
                 unit = _parse_optional_str(body, "unit")
+                del body
             except (ValueError, TypeError) as exc:
                 return _api_error(str(exc), status_code=400)
 
@@ -908,6 +912,7 @@ class AppFactory:
                 if snapshot.error is not None:
                     return _api_error(snapshot.error, status_code=500)
                 targets = tuple(u.unit for u in snapshot.for_pipeline(pipeline.id))
+                del snapshot
 
             try:
                 Systemd.stop_units(targets)

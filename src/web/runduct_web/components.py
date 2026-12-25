@@ -48,11 +48,14 @@ from ludic.types import AnyChildren, NoChildren
 
 from runduct_web.layout import TopologyLayout
 from runduct_web.models import (
+    ActiveState,
     JournalBatch,
     PipelineKind,
     PipelineView,
+    RunStatus,
     RunView,
     StepLogs,
+    StepStatus,
     StepView,
     UnitSnapshot,
     UnitState,
@@ -83,15 +86,15 @@ def _status_button_cls(status: str | None, *, selected: bool = False) -> type[Bu
     if selected:
         return ButtonSecondary
     match status:
-        case "succeeded":
+        case StepStatus.SUCCEEDED:
             return ButtonSuccess
-        case "failed" | "timed_out":
+        case StepStatus.FAILED | StepStatus.TIMED_OUT:
             return ButtonDanger
-        case "running":
+        case StepStatus.RUNNING:
             return ButtonInfo
-        case "cached":
+        case StepStatus.CACHED:
             return ButtonPrimary
-        case "skipped":
+        case StepStatus.SKIPPED:
             return ButtonWarning
         case _:
             return Button
@@ -123,9 +126,12 @@ class StatusBanner(Component[NoChildren, StatusBannerAttrs]):
             if (concurrency := self.attrs.get("concurrency")) is not None
             else f"running ({len(active_units)})"
         )
-        if all(u.active == "deactivating" for u in active_units):
+        if all(u.active == ActiveState.DEACTIVATING for u in active_units):
             return MessageWarning(Title(summary), body)
-        if any(u.active in ("activating", "reloading") for u in active_units):
+        if any(
+            u.active in (ActiveState.ACTIVATING, ActiveState.RELOADING)
+            for u in active_units
+        ):
             return MessageInfo(Title(summary), body)
         return MessageSuccess(Title(summary), body)
 
@@ -326,6 +332,7 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
                 classes=["small"],
             )
         )
+        del meta_items
 
         panel = Stack(*children, id="pipeline-status", classes=["small"])
         if active_units or self.attrs["has_running_run"]:
@@ -653,6 +660,7 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
                 hx_swap="innerHTML",
             ),
         ]
+        del label
         if self.attrs["pipeline_kind"] is not PipelineKind.STREAM:
             buttons.append(
                 Button(
@@ -669,6 +677,7 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
         card_items: list[AnyChildren] = [
             div(*buttons, classes=["cluster", "flex-end", "small"])
         ]
+        del buttons
         if step.needs:
             card_items.append(
                 Paragraph(f"{_format_conf_key('needs')}: ", Code(", ".join(step.needs)))
@@ -816,14 +825,13 @@ class StreamLogBoxAttrs(Attrs):
 class StreamLogBox(Component[NoChildren, StreamLogBoxAttrs]):
     @override
     def render(self) -> CodeBlock:
-        text = self.attrs["text"]
-        if text is None:
-            display = "(not recorded)"
-        elif not text:
-            display = "(empty)"
-        else:
-            display = text
-        return CodeBlock(display, remove_whitespaces=False)
+        match self.attrs["text"]:
+            case None:
+                return CodeBlock("(not recorded)", remove_whitespaces=False)
+            case "":
+                return CodeBlock("(empty)", remove_whitespaces=False)
+            case text:
+                return CodeBlock(text, remove_whitespaces=False)
 
 
 class StepLogsPanelAttrs(Attrs):
@@ -908,7 +916,7 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
             )
         )
         box = Box(Stack(*children, classes=["small"]), id="step-logs")
-        if step_logs.status == "running":
+        if step_logs.status == StepStatus.RUNNING:
             box.attrs["hx_get"] = (
                 f"/pipelines/{pid}/step-logs{_qs(run_id=step_logs.run_id, step=step_logs.step, poll='1')}"
             )
@@ -1097,7 +1105,7 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
             StatusPanel(
                 pipeline=pipeline,
                 active_units=units.for_pipeline(pipeline.id),
-                has_running_run=any(r.status == "running" for r in runs),
+                has_running_run=any(r.status == RunStatus.RUNNING for r in runs),
                 systemd_error=units.error,
                 run_id=run_id,
                 action_error=self.attrs.get("action_error"),
@@ -1170,7 +1178,9 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                     StatusPanel(
                         pipeline=pipeline,
                         active_units=units.for_pipeline(pipeline.id),
-                        has_running_run=any(r.status == "running" for r in runs),
+                        has_running_run=any(
+                            r.status == RunStatus.RUNNING for r in runs
+                        ),
                         systemd_error=units.error,
                         run_id=run_id,
                     ),

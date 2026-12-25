@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 
 from runduct_web.models import (
+    Event,
     JournalBatch,
     JournalEntry,
     JournalRecord,
@@ -20,6 +21,7 @@ from runduct_web.models import (
     RunView,
     StepEvents,
     StepLogs,
+    StepStatus,
     UnitListEntry,
     UnitSnapshot,
     UnitState,
@@ -67,14 +69,8 @@ def fetch_pipelines(cfg: WebConfig) -> tuple[PipelineView, ...]:
 class Systemd:
     """System-level systemd & journald CLI adapter."""
 
-    _UNIT_PATTERNS = (
-        "runduct-run-*.service",
-        "runduct@*.service",
-        "runduct-stream@*.service",
-    )
-
-    @classmethod
-    def fetch_units(cls, pipelines: tuple[PipelineView, ...]) -> UnitSnapshot:
+    @staticmethod
+    def fetch_units(pipelines: tuple[PipelineView, ...]) -> UnitSnapshot:
         """Batch-query busy runduct units (transient + static) grouped by pipeline ID."""
         if not pipelines:
             return UnitSnapshot()
@@ -84,11 +80,13 @@ class Systemd:
                     "systemctl",
                     "--system",
                     "list-units",
-                    "--state=activating,active,deactivating,reloading",
+                    f"--state={','.join(UnitState.BUSY_STATES)}",
                     "--no-pager",
                     "--output=json",
                     "--",
-                    *cls._UNIT_PATTERNS,
+                    "runduct-run-*.service",
+                    "runduct@*.service",
+                    "runduct-stream@*.service",
                 )
             )
         except OSError as exc:
@@ -315,29 +313,32 @@ def load_step_events(
         except ValueError:
             continue
         match ev["event"]:
-            case "step_started":
-                step_to_status[ev["step"]] = "running"
+            case Event.STEP_STARTED:
+                step_to_status[ev["step"]] = StepStatus.RUNNING
                 step_to_notification.pop(ev["step"], None)
-            case "step_notify":
+            case Event.STEP_NOTIFY:
                 if (raw := ev.get("message")) is not None and (msg := raw.strip()):
                     step_to_notification[ev["step"]] = msg
                 else:
                     step_to_notification.pop(ev["step"], None)
-            case "step_finished":
+            case Event.STEP_FINISHED:
                 step_to_status[ev["step"]] = ev["status"]
-            case "step_cached":
-                step_to_status[ev["step"]] = "cached"
+            case Event.STEP_CACHED:
+                step_to_status[ev["step"]] = StepStatus.CACHED
                 if (raw := ev.get("from_run")) is not None and (
                     from_run := raw.strip()
                 ):
                     step_to_cached_from[ev["step"]] = from_run
-            case "step_skipped":
-                step_to_status[ev["step"]] = "skipped"
+            case Event.STEP_SKIPPED:
+                step_to_status[ev["step"]] = StepStatus.SKIPPED
             case _:
                 pass
     return StepEvents(
         statuses=(
-            {k: ("failed" if v == "running" else v) for k, v in step_to_status.items()}
+            {
+                k: (StepStatus.FAILED if v == StepStatus.RUNNING else v)
+                for k, v in step_to_status.items()
+            }
             if not is_running
             else step_to_status
         ),
@@ -382,12 +383,11 @@ def read_step_logs(
     max_bytes: int = 128 * 1024,
 ) -> StepLogs:
     """Read tail of `<run_dir>/logs/<step>.{stdout,stderr}` without mutating disk."""
-    logs_dir = run_dir / "logs"
     errors: list[str] = []
 
     def read_stream(stream_name: str) -> tuple[str | None, bool]:
         try:
-            return _read_tail(logs_dir / f"{step}.{stream_name}", max_bytes)
+            return _read_tail(run_dir / "logs" / f"{step}.{stream_name}", max_bytes)
         except FileNotFoundError:
             return None, False
         except OSError as exc:

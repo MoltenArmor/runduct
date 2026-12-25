@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import NotRequired, Self, TypedDict
+from typing import ClassVar, NotRequired, Self, TypedDict
 
 type EnvItem = str | tuple[str, str]
 
@@ -90,6 +90,38 @@ class PipelineKind(StrEnum):
     SIMPLE = "simple"
     ARTIFACT = "artifact"
     STREAM = "stream"
+
+
+class RunStatus(StrEnum):
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+class StepStatus(StrEnum):
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    CACHED = "cached"
+    FAILED = "failed"
+    TIMED_OUT = "timed_out"
+    SKIPPED = "skipped"
+
+
+class Event(StrEnum):
+    STEP_STARTED = "step_started"
+    STEP_NOTIFY = "step_notify"
+    STEP_FINISHED = "step_finished"
+    STEP_CACHED = "step_cached"
+    STEP_SKIPPED = "step_skipped"
+
+
+class ActiveState(StrEnum):
+    ACTIVE = "active"
+    ACTIVATING = "activating"
+    DEACTIVATING = "deactivating"
+    RELOADING = "reloading"
+    INACTIVE = "inactive"
+    FAILED = "failed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,21 +265,28 @@ class PipelineView:
 
 @dataclass(frozen=True, slots=True)
 class UnitState:
+    BUSY_STATES: ClassVar[tuple[ActiveState, ...]] = (
+        ActiveState.ACTIVATING,
+        ActiveState.ACTIVE,
+        ActiveState.DEACTIVATING,
+        ActiveState.RELOADING,
+    )
+
     unit: str
-    active: str = "inactive"
+    active: str = ActiveState.INACTIVE
     sub: str = "dead"
 
     @classmethod
     def from_list_entry(cls, raw: UnitListEntry) -> Self:
         return cls(
             unit=raw["unit"],
-            active=_strip_or_none(raw["active"]) or "inactive",
+            active=_strip_or_none(raw["active"]) or ActiveState.INACTIVE,
             sub=_strip_or_none(raw["sub"]) or "dead",
         )
 
     @property
     def is_busy(self) -> bool:
-        return self.active in ("activating", "active", "deactivating", "reloading")
+        return self.active in self.BUSY_STATES
 
     def to_json(self) -> dict[str, object]:
         return {
