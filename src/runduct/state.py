@@ -19,6 +19,7 @@ import json
 import os
 import secrets
 import shutil
+import stat
 import sys
 from collections.abc import Generator, Mapping
 from contextlib import ExitStack, contextmanager
@@ -119,13 +120,39 @@ def _ignore_missing(_fn: object, _path: object, exc: BaseException) -> None:
         raise exc
 
 
+def _ensure_rwx(root: Path) -> None:
+    """Grant owner rwx on real directories inside `root` (never crossing symlinks or `root.parent`)."""
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        try:
+            st = cur.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            continue
+        if (mode := stat.S_IMODE(st.st_mode)) & 0o700 != 0o700:
+            try:
+                cur.chmod(mode | 0o700)
+            except FileNotFoundError:
+                continue
+        try:
+            stack.extend(cur.iterdir())
+        except FileNotFoundError:
+            continue
+
+
 def remove_dir(path: Path) -> None:
     """Remove any existing directory or symlink at `path` (idempotent, concurrency-safe)."""
     try:
         if path.is_symlink():
             path.unlink(missing_ok=True)
         elif path.exists():
-            shutil.rmtree(path, onexc=_ignore_missing)
+            try:
+                shutil.rmtree(path, onexc=_ignore_missing)
+            except PermissionError:
+                _ensure_rwx(path)
+                shutil.rmtree(path, onexc=_ignore_missing)
     except FileNotFoundError:
         pass
 
