@@ -6,7 +6,7 @@ API_SOCK="/run/runduct-api/api.sock"
 payload="${PAYLOAD:-}"
 url="http://localhost/api/pipelines/${target}/run"
 
-file "${API_SOCK}"
+ls -l "${API_SOCK}"
 
 if ! [ -S "${API_SOCK}" ]; then
     echo "Runduct API socket is not available!" >&2
