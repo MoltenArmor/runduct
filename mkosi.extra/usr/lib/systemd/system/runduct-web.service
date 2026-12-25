@@ -1,14 +1,15 @@
 [Unit]
 Description=runduct WebUI
-After=network-online.target
-Wants=network-online.target
+Requires=runduct-web.socket
+After=runduct-web.socket network-online.target
 ConditionPathIsDirectory=/pipelines
 
 [Service]
 Type=exec
-ExecStart=/opt/runduct/.venv/bin/runduct-web /pipelines --runduct-bin /opt/runduct/.venv/bin/runduct
+ExecStart=/opt/runduct/.venv/bin/uvicorn --factory runduct_web.app:AppFactory.create_web --fd 3
 Environment=PYTHONUNBUFFERED=1
-Environment=RUNDUCT_WEB_HOST=0.0.0.0
+Environment=RUNDUCT_PIPELINES_DIR=/pipelines
+Environment=RUNDUCT_BIN=/opt/runduct/.venv/bin/runduct
 LoadCredential=runduct-web-auth
 Restart=on-failure
 RestartSec=5s

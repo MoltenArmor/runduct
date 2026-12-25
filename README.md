@@ -29,7 +29,7 @@ Directory name `<type>@<name>` selects the execution model:
 
 Optional `pipeline.yaml` (or `pipeline.yml`) differs by model.
 
-### `simple` example (control-flow DAG via `needs`)
+### `simple` Example (Control-Flow DAG via `needs`)
 
 `simple` steps communicate only through exit codes and declare dependencies with `needs`:
 
@@ -54,7 +54,7 @@ steps:
     retries: 0
 ```
 
-### `artifact` example (data-flow DAG via `outputs` / `inputs`)
+### `artifact` Example (Data-Flow DAG via `outputs` / `inputs`)
 
 `artifact` steps pass isolated directories through named ports; `inputs` implicitly adds `needs`:
 
@@ -103,7 +103,7 @@ Variables are assembled in increasing precedence:
 
 1. **Minimal host baseline**:
    - `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `TZ`, `TERM`
-   - `XDG_*` and systemd `*_DIRECTORY`
+   - `XDG_*` and systemd `*_DIRECTORY` (including `CREDENTIALS_DIRECTORY`)
    - If `XDG_CACHE_HOME` is unset and `CACHE_DIRECTORY` is set, `XDG_CACHE_HOME` defaults to `CACHE_DIRECTORY`.
 2. **`pipeline.yaml` `env`** (evaluated in order):
    - Bare string: forwards the host variable if set (value is **never** written to `spec.json`).
@@ -183,14 +183,14 @@ runduct prune <pipeline_dir | type@name> [--keep N] [--json]
 
 ## State & Cache
 
-Precedence (highest to lowest):
+### Directory Resolution Precedence
 
-- **State root**:
+- **State root** (highest to lowest):
   1. `$RUNDUCT_STATE`
   2. `$STATE_DIRECTORY` (systemd `StateDirectory=`)
   3. `/var/lib/runduct` (root)
   4. `$XDG_STATE_HOME/runduct` (`~/.local/state/runduct`)
-- **Cache root**:
+- **Cache root** (highest to lowest):
   1. `$RUNDUCT_CACHE`
   2. `$CACHE_DIRECTORY` (systemd `CacheDirectory=`)
   3. `/var/cache/runduct` (root)
@@ -224,6 +224,8 @@ Precedence (highest to lowest):
 
 ## Isolation (systemd)
 
+### Units & Setup
+
 Templates in `systemd/` delegate sandboxing to systemd under a dedicated static user (`User=runduct` via `systemd/userdb/`):
 
 - `runduct@.service`: `Type=oneshot` + `NotifyAccess=main` for `simple` / `artifact`.
@@ -240,62 +242,133 @@ systemctl daemon-reload
 systemctl start runduct@artifact@gpu-train.service
 ```
 
-- **Per-unit customization**:
-  - Static units: `systemctl edit <unit>` (`EnvironmentFile=`, `LoadCredential=`, `LoadCredentialEncrypted=`, `ReadWritePaths=`, `PrivateNetwork=yes`).
-  - Transient runs: prefix drop-in under `/etc/systemd/system/runduct-run-<kind>-<name>-.service.d/`.
-  - **Systemd credentials**: `CREDENTIALS_DIRECTORY` is forwarded to every step automatically, so steps can read secrets directly from `$CREDENTIALS_DIRECTORY/<id>` without granting `User=runduct` access to host secret files (inside an nspawn container, forward credentials via `LoadCredentialEncrypted=` + `--load-credential=<id>:<id>` on `systemd-nspawn@runduct.service` and import them into inner units with `ImportCredential=`).
+### Per-Unit Customization
+
+- **Static units**:
+  - Run `systemctl edit runduct@<type>@<name>.service` (or `runduct-stream@...`) to add `EnvironmentFile=`, `LoadCredentialEncrypted=`, `ReadWritePaths=`, `PrivateNetwork=yes`, etc.
+- **WebUI transient units**:
+  - Create prefix drop-ins under `/etc/systemd/system/runduct-run-<kind>-<name>-.service.d/` (matches every `runduct-run-<kind>-<name>-<nonce>.service` instance).
 - **Filesystem permissions**:
   - Keep binaries, venvs, and pipeline directories world-readable/executable (`0755` / `0644`).
   - Place them outside `/home` and `/root` (`ProtectHome=yes`, e.g. `UV_PYTHON_INSTALL_DIR=/opt/python`).
-- **Pruning & cleaning**:
-  - Declarative auto-prune: set `history: N` in `pipeline.yaml` (applies to CLI, static units, and WebUI).
-  - Manual live-safe prune for systemd state (`0700` owned by `runduct`):
+
+### Systemd Credentials for Steps
+
+`CREDENTIALS_DIRECTORY` is forwarded to every step automatically (in `BASE_ENV_KEYS`), allowing steps to read secrets as plain POSIX files without passing them through `pipeline.yaml`, `spec.json`, `events.jsonl`, or `/proc/*/environ`:
+
+```bash
+TOKEN=$(cat "$CREDENTIALS_DIRECTORY/api-token")
+ssh -i "$CREDENTIALS_DIRECTORY/deploy-key" user@host ...
+```
+
+- **Host deployment** (per-pipeline isolation out of the box):
+  - Encrypt on the host (`0600 root:root`, no permissions needed for `User=runduct`):
     ```bash
-    sudo RUNDUCT_STATE=/var/lib/runduct/<id> runduct prune <id> --keep N
+    printf 's3cr3t' | sudo systemd-creds encrypt --name=api-token - /etc/credstore.encrypted/api-token
     ```
-    (Without `RUNDUCT_STATE`, `sudo runduct prune` targets root CLI state under `/var/lib/runduct`.)
-  - Full state/cache wipe via `systemctl clean` (refused while the template unit is active; ensure no WebUI transient runs for the same pipeline are active before `--what=state`):
+  - Attach only to the target pipeline unit:
+    - Static unit (`systemctl edit runduct@artifact@gpu-train.service`):
+      ```ini
+      [Service]
+      LoadCredentialEncrypted=api-token:/etc/credstore.encrypted/api-token
+      ```
+    - WebUI transient unit (`/etc/systemd/system/runduct-run-artifact-gpu-train-.service.d/20-cred.conf`): same `[Service]` snippet.
+- **Nspawn immutable container deployment** (two-hop forwarding):
+  1. **Host -> container PID 1**: `systemd-nspawn` does **not** auto-forward its own `$CREDENTIALS_DIRECTORY`; add both `LoadCredentialEncrypted=<id>:/etc/credstore.encrypted/<id>` and `--load-credential=<id>:<id>` to `systemd-nspawn@runduct.service.d/10-credential.conf` so host PID 1 decrypts the secret and nspawn exposes it in container `/run/host/credentials/` (verify inside the container via `systemd-creds --system list`).
+  2. **Container PID 1 -> target pipeline unit**: inner pipeline units intentionally do **not** declare `ImportCredential=*` so `runduct-web-auth` stays isolated from step processes. Bind per-pipeline credentials into the read-only container without modifying the image by also forwarding a systemd `systemd.unit-dropin.*` credential on the host (e.g. `systemd.unit-dropin.runduct-run-<kind>-<name>-.service~20-cred.conf` containing `[Service]\nLoadCredential=<id>`), or by baking a scoped drop-in into your custom image.
+
+### Storage Maintenance
+
+- **Declarative auto-prune**:
+  - Set `history: N` in `pipeline.yaml` (applies to CLI, static units, and WebUI).
+- **Manual live-safe prune** (systemd state is `0700` owned by `runduct`):
+  ```bash
+  sudo RUNDUCT_STATE=/var/lib/runduct/<id> runduct prune <id> --keep N
+  ```
+  - Without `RUNDUCT_STATE`, `sudo runduct prune` targets root CLI state under `/var/lib/runduct`.
+- **Full wipe via `systemctl clean`**:
+  - Refused while the template unit is active; ensure no WebUI transient runs for the same pipeline are active before `--what=state`:
     ```bash
     systemctl clean --what=cache runduct@artifact@gpu-train.service
     systemctl clean --what=state runduct@artifact@gpu-train.service  # or --what=cache,state
     ```
-  - Age-based cache expiration (default `14d`): install `systemd/tmpfiles.d/runduct.conf` to `/etc/tmpfiles.d/`.
+- **Age-based cache expiration** (default `14d`):
+  - Install `systemd/tmpfiles.d/runduct.conf` to `/etc/tmpfiles.d/`.
 
-## WebUI (optional)
+## WebUI & REST API (optional)
 
-Standalone Ludic + HTMX WebUI in `src/web/` (`runduct-web`, requires Python `>= 3.14`), coupled strictly via CLI contracts (`runduct`, `systemd-run`, `systemctl`, `journalctl`):
+Stateless Ludic + HTMX WebUI and internal JSON REST API in `src/web/` (`runduct-web`, requires Python `>= 3.14`), coupled strictly via CLI contracts (`runduct`, `systemd-run`, `systemctl`, `journalctl`).
+
+Exposes two zero-arg ASGI factories (`runduct_web.app:AppFactory.create_web` for WebUI, `runduct_web.app:AppFactory.create_api` for REST API) configured purely via environment variables (`RUNDUCT_PIPELINES_DIR`, `RUNDUCT_BIN`, `RUNDUCT_STATE_BASE`) — no custom server wrapper or CLI, runnable directly under any ASGI server (`uvicorn --factory ... --fd 3`, `hypercorn -b fd://3`, `granian --interface asgi --factory`, etc.).
+
+### Setup & Execution Model
 
 ```bash
 pip install -e ./src/web
-cp systemd/runduct-web.service /etc/systemd/system/
+cp systemd/runduct-web.{socket,service} systemd/runduct-api.{socket,service} /etc/systemd/system/
 cp -a systemd/runduct-run-.service.d /etc/systemd/system/
-# Edit /<path-to>/runduct-web, /<path-to>/runduct, /<path-to>/pipelines
-systemctl daemon-reload && systemctl enable --now runduct-web.service
+# Edit /<path-to>/uvicorn, /<path-to>/runduct, /<path-to>/pipelines
+systemctl daemon-reload
+systemctl enable --now runduct-web.socket runduct-api.socket
 ```
 
+- **Native systemd socket activation (fd 3)**:
+  - `runduct-web.socket` + `runduct-web.service`: TCP WebUI (optional HTTP Basic Auth), activated on first connection via `--fd 3`.
+  - `runduct-api.socket` + `runduct-api.service`: UDS REST API (`/run/runduct-api/api.sock`, `AF_UNIX`-only, unauthenticated), activated on first connection via `--fd 3`.
+  - Socket binding, permissions, cleanup (`RemoveOnStop=yes`), and process lifecycle live entirely in PID 1; Python stays pure ASGI.
 - **State visibility**:
   - Reads systemd-managed state (`RUNDUCT_STATE=/var/lib/runduct/<id>` via `CAP_DAC_READ_SEARCH`).
   - CLI runs only appear if invoked with the same `RUNDUCT_STATE`.
-- **Execution model**:
+- **Transient unit execution**:
   - Launches each run as an isolated transient unit (`runduct-run-<kind>-<name>-<nonce>.service`) via `systemd-run --system --collect --service-type=notify`.
   - Supports concurrent runs up to `concurrency` and surfaces startup or concurrency-limit errors synchronously.
   - Per-step **Run** passes `--step` / `--resume` directly to `runduct run`.
-- **Runtime Env panel**:
-  - Interactive key/value editor prefilled with read-only keys and defaults from `pipeline.yaml` `env`.
-  - Supports **Add** / **Delete** for custom entries and `\n` / `\\` escape decoding.
-  - Blank values are ignored; non-empty values are injected as `RUNDUCT_OVERRIDE_ENV` via `--setenv`.
-- **Transport & Basic Auth**:
-  - TCP by default (`--host` / `--port`), or Unix domain socket via `--uds <path>` (`RUNDUCT_WEB_UDS`) to keep the control plane off TCP and grant access selectively via systemd `InaccessiblePaths=` / `BindPaths=` or a reverse proxy / `systemd-socket-proxyd`.
-  - Optional HTTP Basic Auth protecting both UI and `/api/*`, configured with a single-line `user:password` value (UTF-8, optional trailing newline; password may contain `:`) via (highest to lowest): `--auth-file` (`RUNDUCT_WEB_AUTH_FILE`), `RUNDUCT_WEB_AUTH`, or systemd credential **`runduct-web-auth`** (`$CREDENTIALS_DIRECTORY/runduct-web-auth`, auto-imported by `runduct-web.service` when present):
-    - **Systemd credential (recommended)**:
-      - Host (`systemctl edit runduct-web.service`): add `LoadCredentialEncrypted=runduct-web-auth:/etc/credstore.encrypted/runduct-web-auth` (no `ExecStart=` override needed).
-      - Nspawn container (`systemd/systemd-nspawn@runduct.service.d/10-credential.conf`): copy the drop-in to `/etc/systemd/system/` (combines `LoadCredentialEncrypted=runduct-web-auth:...` with `--load-credential=runduct-web-auth:runduct-web-auth` on `systemd-nspawn`, since nspawn only forwards credentials explicitly named via `--load-credential=`). Host PID 1 decrypts the credential and nspawn forwards it into the read-only container's `/run/host/credentials/`.
-    - **Plaintext file (`--auth-file` / `RUNDUCT_WEB_AUTH_FILE`)**: pass a path directly on the host, or bind-mount a file into the nspawn container via `BindReadOnly=/etc/runduct/web.auth:/etc/runduct/web.auth:rootidmap` and point `RUNDUCT_WEB_AUTH_FILE` to it.
-- **REST API** (opt-in via `--enable-api` or `RUNDUCT_WEB_ENABLE_API=1`, served on the same socket):
-  - `GET /api/pipelines`, `GET /api/pipelines/{id}`
+
+### Runtime Env Panel
+
+- Prefilled with read-only keys and literal defaults from `pipeline.yaml` `env`.
+- Supports **Add** / **Delete** for custom entries and `\n` / `\\` escape decoding.
+- Blank values are ignored; non-empty values are injected as `RUNDUCT_OVERRIDE_ENV` via `--setenv`.
+
+### Transport & Basic Auth
+
+- **Two independent socket-activated services**:
+  - **`runduct-web.{socket,service}` (TCP)**: serves **only** the HTMX WebUI (never `/api/*`), with optional HTTP Basic Auth.
+  - **`runduct-api.{socket,service}` (UDS)**: serves **only** the internal JSON REST API (`/api/*`) with **no** HTTP auth and `RestrictAddressFamilies=AF_UNIX`; access control is delegated strictly to OS primitives (socket permissions + systemd mount namespaces).
+- **HTTP Basic Auth** (optional; loaded by `AppFactory.create_web` / `runduct-web.service` only):
+  - **Format**: single-line `user:password` (UTF-8, optional trailing newline; password may contain `:`).
+  - **Precedence** (highest to lowest):
+    1. `RUNDUCT_WEB_AUTH_FILE`
+    2. `RUNDUCT_WEB_AUTH` (mutually exclusive with `RUNDUCT_WEB_AUTH_FILE`)
+    3. Systemd credential **`runduct-web-auth`** (`$CREDENTIALS_DIRECTORY/runduct-web-auth`, auto-loaded by `runduct-web.service` when present)
+  - **Systemd credential (recommended)**:
+    - **Host** (`systemctl edit runduct-web.service`): add `LoadCredentialEncrypted=runduct-web-auth:/etc/credstore.encrypted/runduct-web-auth` (no `ExecStart=` override needed).
+    - **Nspawn container** (`systemd/systemd-nspawn@runduct.service.d/10-credential.conf`): copy the drop-in to `/etc/systemd/system/` (combines `LoadCredentialEncrypted=runduct-web-auth:...` with `--load-credential=runduct-web-auth:runduct-web-auth`, since nspawn only forwards credentials explicitly named via `--load-credential=`). Host PID 1 decrypts the credential and nspawn forwards it to container `/run/host/credentials/`, where `runduct-web.service` consumes it via `LoadCredential=runduct-web-auth`.
+  - **Plaintext file (`RUNDUCT_WEB_AUTH_FILE`)**:
+    - On the host, set `Environment=RUNDUCT_WEB_AUTH_FILE=/path/to/web.auth` via a drop-in.
+    - In an nspawn container, bind-mount the file via `BindReadOnly=/etc/runduct/web.auth:/etc/runduct/web.auth:rootidmap` and point `RUNDUCT_WEB_AUTH_FILE` to it.
+
+### Internal REST API (UDS)
+
+Served by `runduct-api.socket` / `runduct-api.service` at `/run/runduct-api/api.sock`:
+
+- **Access control (default-deny for steps)**:
+  - `runduct-api.socket` creates `/run/runduct-api/api.sock` via `DirectoryMode=0755`, `SocketGroup=runduct`, `SocketMode=0660` (only `root` and group `runduct` can connect).
+  - All pipeline units (`runduct-run-.service.d/10-runduct.conf`, `runduct@.service`, `runduct-stream@.service`) set `InaccessiblePaths=-/run/runduct-api`, so ordinary steps cannot see or connect to the socket.
+  - To let a trusted orchestrator pipeline trigger other pipelines with zero hardcoded credentials, clear `InaccessiblePaths=` in a per-pipeline drop-in (e.g. `runduct-run-stream-auto-ci-.service.d/20-api.conf` or `runduct-stream@stream@auto-ci.service.d/20-api.conf`):
+    ```ini
+    [Service]
+    InaccessiblePaths=
+    ```
+    Its steps can then call `curl --unix-socket /run/runduct-api/api.sock http://localhost/api/pipelines/<id>/run -X POST`.
+  - To expose the API externally, place a reverse proxy or `systemd-socket-proxyd` in front of the UDS with your own authentication/TLS boundary; alternatively, override `runduct-api.socket` to listen on TCP[^1] (Be careful: `AppFactory.create_api` has no HTTP auth).
+- **Endpoints**:
+  - `GET /api/pipelines`
+  - `GET /api/pipelines/{id}`
   - `POST /api/pipelines/{id}/run` (JSON `{env, step, resume}`; `202` accepted / `409` concurrency limit)
   - `POST /api/pipelines/{id}/stop` (optional JSON `{unit}`)
-  - `GET /api/pipelines/{id}/runs`, `GET /api/pipelines/{id}/runs/{run_id}`
+  - `GET /api/pipelines/{id}/runs`
+  - `GET /api/pipelines/{id}/runs/{run_id}`
   - `GET /api/pipelines/{id}/runs/{run_id}/steps/{step}/logs`
 
 ## Container (mkosi / nspawn)
@@ -326,12 +399,12 @@ machinectl enable --now runduct
   - State and cache persist via `Bind=/var/lib/runduct:/var/lib/runduct:idmap` and `Bind=/var/cache/runduct:/var/cache/runduct:idmap`.
   - Container units run under static user `runduct` via `sysusers.d`, so directories live directly under `/var/{lib,cache}/runduct/%i`.
 - **Host inspection**:
-  - `systemctl -M runduct status runduct-web.service`
+  - `systemctl -M runduct status runduct-web.socket runduct-api.socket`
   - `journalctl -M runduct`
 
-## Export final artifacts
+## Exporting Final Artifacts
 
-`runduct` keeps `artifacts/` scoped to each `run_id` (`simple` and `stream` has no `RUNDUCT_OUT` at all). When an external consumer expects outputs at a stable path—or when a `stream` sink produces files—export them explicitly from the final step:
+`runduct` keeps `artifacts/` scoped to each `run_id` (`simple` and `stream` have no `RUNDUCT_OUT` at all). When an external consumer expects outputs at a stable path—or when a `stream` sink produces files—export them explicitly from the final step:
 
 - **Remote export** (no extra filesystem permissions needed):
   - Upload directly from the final step (e.g. object storage, registry, SSH/rsync).
@@ -344,7 +417,7 @@ machinectl enable --now runduct
     ReadWritePaths=/srv/runduct-exports
     ```
   - Ensure the directory is owned by (or writable by) `User=runduct`.
-- **Local export from the nspawn container (`Bind=` + `ReadWritePaths=`)**:
+- **Local export from an nspawn container (`Bind=` + `ReadWritePaths=`)**:
   - Because the container uses `Volatile=state` and `PrivateUsers=pick`, add an idmapped bind mount under `[Files]` in `/etc/systemd/nspawn/runduct.nspawn`:
     ```ini
     [Files]
@@ -357,3 +430,4 @@ machinectl enable --now runduct
     - State directories under systemd are `0700` owned by `runduct` and subject to `history` / `runduct prune` rotation.
   - Avoid treating `RUNDUCT_CACHE_DIR` as permanent artifact storage—`systemctl clean --what=cache` and `tmpfiles.d` may purge it at any time.
 
+[^1]: When switching the host `runduct-api.socket` from UDS to TCP via a drop-in (`ListenStream=` cleared and re-set to a TCP address), also widen `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6` in a `runduct-api.service` drop-in.

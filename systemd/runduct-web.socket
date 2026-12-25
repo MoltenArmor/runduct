@@ -1,0 +1,21 @@
+# Socket activation unit for runduct-web (HTMX WebUI over TCP).
+#
+# Listens on loopback by default; override ListenStream= via drop-in to change
+# bind address/port. Passing fd 3 decouples runduct_web from the ASGI server.
+#
+# Usage:
+#   cp systemd/runduct-web.socket systemd/runduct-web.service /etc/systemd/system/
+#   # Edit /<path-to>/uvicorn, /<path-to>/runduct, and /<path-to>/pipelines
+#   systemctl daemon-reload
+#   systemctl enable --now runduct-web.socket
+
+[Unit]
+Description=runduct WebUI socket
+ConditionPathIsDirectory=/<path-to>/pipelines
+
+[Socket]
+ListenStream=127.0.0.1:8000
+NoDelay=yes
+
+[Install]
+WantedBy=sockets.target

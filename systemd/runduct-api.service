@@ -1,0 +1,48 @@
+# System-level socket-activated systemd unit for runduct-api (internal JSON REST API).
+#
+# Serves /api/* strictly over the Unix domain socket passed on fd 3 by
+# runduct-api.socket, with no HTTP auth and no network address families.
+#
+# Usage:
+#   cp systemd/runduct-api.socket systemd/runduct-api.service /etc/systemd/system/
+#   # Edit /<path-to>/uvicorn, /<path-to>/runduct, and /<path-to>/pipelines
+#   systemctl daemon-reload
+#   systemctl enable --now runduct-api.socket
+
+[Unit]
+Description=runduct REST API
+Requires=runduct-api.socket
+After=runduct-api.socket
+ConditionPathIsDirectory=/<path-to>/pipelines
+
+[Service]
+Type=exec
+ExecStart=/<path-to>/uvicorn --factory runduct_web.app:AppFactory.create_api --fd 3
+Environment=PYTHONUNBUFFERED=1
+Environment=RUNDUCT_PIPELINES_DIR=/<path-to>/pipelines
+Environment=RUNDUCT_BIN=/<path-to>/runduct
+Restart=on-failure
+RestartSec=5s
+
+# Read-only filesystem, AF_UNIX only; only retain CAP_DAC_READ_SEARCH to read 0700 step logs
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectHome=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources

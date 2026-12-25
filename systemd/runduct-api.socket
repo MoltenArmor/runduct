@@ -1,0 +1,27 @@
+# Socket activation unit for runduct-api (internal unauthenticated JSON REST API).
+#
+# Access control is delegated strictly to OS primitives:
+# - DirectoryMode=0755 + SocketGroup=runduct + SocketMode=0660 restricts connections
+#   to root and group runduct.
+# - Pipeline units default-deny /run/runduct-api via InaccessiblePaths=-/run/runduct-api;
+#   trusted orchestrator pipelines opt in by clearing InaccessiblePaths= in a drop-in.
+#
+# Usage:
+#   cp systemd/runduct-api.socket systemd/runduct-api.service /etc/systemd/system/
+#   # Edit /<path-to>/uvicorn, /<path-to>/runduct, and /<path-to>/pipelines
+#   systemctl daemon-reload
+#   systemctl enable --now runduct-api.socket
+
+[Unit]
+Description=runduct REST API Unix socket
+ConditionPathIsDirectory=/<path-to>/pipelines
+
+[Socket]
+ListenStream=/run/runduct-api/api.sock
+DirectoryMode=0755
+SocketGroup=runduct
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

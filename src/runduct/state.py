@@ -136,15 +136,15 @@ def reset_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
-def _referenced_runs(run_dir: Path, runs_root: Path) -> set[str]:
+def _referenced_runs(run_dir: Path, runs_root: Path) -> frozenset[str]:
     """Find prior run IDs referenced by symlinked `artifacts/<step>/<port>` entries."""
     if not (artifacts_dir := run_dir / "artifacts").is_dir():
-        return set()
+        return frozenset()
     refs: set[str] = set()
     try:
         step_dirs = [*artifacts_dir.iterdir()]
     except OSError:
-        return refs
+        return frozenset()
     for step_dir in step_dirs:
         if not step_dir.is_dir() or step_dir.is_symlink():
             continue
@@ -165,7 +165,7 @@ def _referenced_runs(run_dir: Path, runs_root: Path) -> set[str]:
                 and parts[0] != run_dir.name
             ):
                 refs.add(parts[0])
-    return refs
+    return frozenset(refs)
 
 
 def _try_remove_run(run_dir: Path) -> bool:

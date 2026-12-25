@@ -1,0 +1,20 @@
+[Unit]
+Description=runduct REST API
+Requires=runduct-api.socket
+After=runduct-api.socket
+ConditionPathIsDirectory=/pipelines
+
+[Service]
+Type=exec
+ExecStart=/opt/runduct/.venv/bin/uvicorn --factory runduct_web.app:AppFactory.create_api --fd 3
+Environment=PYTHONUNBUFFERED=1
+Environment=RUNDUCT_PIPELINES_DIR=/pipelines
+Environment=RUNDUCT_BIN=/opt/runduct/.venv/bin/runduct
+Restart=on-failure
+RestartSec=5s
+
+# Outer nspawn isolates the host; keep minimal intra-container write & capability bounds
+ProtectSystem=strict
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH

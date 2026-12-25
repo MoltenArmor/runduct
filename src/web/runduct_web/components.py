@@ -53,7 +53,6 @@ from runduct_web.models import (
     PipelineView,
     RunView,
     StepLogs,
-    StepScript,
     StepView,
     UnitSnapshot,
     UnitState,
@@ -498,55 +497,6 @@ class PopoverDialog(Component[AnyChildren, PopoverDialogAttrs]):
         )
 
 
-class StepScriptContentAttrs(Attrs):
-    script: StepScript
-
-
-class StepScriptContent(Component[NoChildren, StepScriptContentAttrs]):
-    @override
-    def render(self) -> Stack:
-        script = self.attrs["script"]
-        children: list[AnyChildren] = [Paragraph(Code(str(script.path)))]
-        if script.error is not None:
-            children.append(MessageWarning(Title("Read error"), script.error))
-        if script.truncated:
-            children.append(
-                MessageInfo("Showing leading preview only (script exceeded limit).")
-            )
-        if script.content is None:
-            display = "(not found)"
-        elif not script.content:
-            display = "(empty)"
-        else:
-            display = script.content
-        children.append(
-            CodeBlock(
-                display,
-                label=f"{script.step}/run",
-                copy_button=True,
-                remove_whitespaces=False,
-            )
-        )
-        return Stack(*children, classes=["small"])
-
-
-class StepScriptDialog(Component[NoChildren, Attrs]):
-    """Native HTML popover dialog displaying a step's `run` entrypoint script."""
-
-    @override
-    def render(self) -> PopoverDialog:
-        return PopoverDialog(
-            div(Loading(), id="step-script-body"),
-            dialog_id="step-script-dialog",
-            title="Step Script",
-            style={
-                "max-inline-size": "min(90vw, 100ch)",
-                "max-block-size": "85vh",
-                "overflow": "auto",
-            },
-        )
-
-
 class StepConfContentAttrs(Attrs):
     pipeline_kind: PipelineKind
     step: StepView
@@ -674,11 +624,14 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
         )
         pid, sname = _url_id(self.attrs["pipeline_id"]), _url_id(step.name)
 
-        label = step.name
         if status is not None and notification:
             label = f"{step.name} ({status}: {notification})"
-        elif detail := (status or notification):
-            label = f"{step.name} ({detail})"
+        elif status is not None:
+            label = f"{step.name} ({status})"
+        elif notification:
+            label = f"{step.name} ({notification})"
+        else:
+            label = step.name
 
         buttons: list[AnyChildren] = [
             _status_button_cls(status, selected=selected)(
@@ -688,16 +641,6 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
                 hx_target="#step-logs",
                 hx_swap="outerHTML",
                 hx_sync="body:replace",
-            ),
-            Button(
-                "Code",
-                type="button",
-                classes=["small"],
-                popovertarget="step-script-dialog",
-                popovertargetaction="show",
-                hx_get=f"/pipelines/{pid}/steps/{sname}/script",
-                hx_target="#step-script-body",
-                hx_swap="innerHTML",
             ),
             Button(
                 "Conf",
@@ -1253,7 +1196,6 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                 ),
                 JournalPanel(pipeline_id=pipeline.id),
             ),
-            StepScriptDialog(),
             StepConfDialog(),
             PipelineTopoDialog(),
             id="main",

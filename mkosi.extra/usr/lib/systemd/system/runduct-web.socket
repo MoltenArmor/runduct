@@ -1,0 +1,10 @@
+[Unit]
+Description=runduct WebUI socket
+ConditionPathIsDirectory=/pipelines
+
+[Socket]
+ListenStream=8000
+NoDelay=yes
+
+[Install]
+WantedBy=sockets.target

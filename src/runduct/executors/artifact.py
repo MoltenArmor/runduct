@@ -42,7 +42,7 @@ from runduct.state import (
 )
 
 
-def _build_artifact_env(step: StepSpec, layout: RunLayout) -> dict[str, str]:
+def _build_artifact_env(step: StepSpec, layout: RunLayout) -> Mapping[str, str]:
     env: dict[str, str] = {}
     for port, ref in step.inputs.items():
         path = str(layout.artifact_dir(ref.step, ref.output))

@@ -1,23 +1,28 @@
-# System-level systemd unit for runduct-web (minimal Ludic + HTMX WebUI).
+# System-level socket-activated systemd unit for runduct-web (HTMX WebUI).
 #
 # Serves a single pipelines directory, talks to system-level systemd/journald,
-# and reads per-step stdout/stderr logs read-only. Listens on loopback by default.
+# and reads per-step stdout/stderr logs read-only. Receives its listening socket
+# on fd 3 from runduct-web.socket (swap uvicorn for any fd3-capable ASGI server,
+# e.g. hypercorn -b fd://3, without touching application code).
 #
 # Usage:
-#   cp systemd/runduct-web.service /etc/systemd/system/
-#   # Edit /<path-to>/runduct-web, /<path-to>/runduct, and /<path-to>/pipelines
+#   cp systemd/runduct-web.socket systemd/runduct-web.service /etc/systemd/system/
+#   # Edit /<path-to>/uvicorn, /<path-to>/runduct, and /<path-to>/pipelines
 #   systemctl daemon-reload
-#   systemctl enable --now runduct-web.service
+#   systemctl enable --now runduct-web.socket
 
 [Unit]
 Description=runduct WebUI
-After=network-online.target
+Requires=runduct-web.socket
+After=runduct-web.socket network-online.target
 ConditionPathIsDirectory=/<path-to>/pipelines
 
 [Service]
 Type=exec
-ExecStart=/<path-to>/runduct-web /<path-to>/pipelines --runduct-bin /<path-to>/runduct
+ExecStart=/<path-to>/uvicorn --factory runduct_web.app:AppFactory.create_web --fd 3
 Environment=PYTHONUNBUFFERED=1
+Environment=RUNDUCT_PIPELINES_DIR=/<path-to>/pipelines
+Environment=RUNDUCT_BIN=/<path-to>/runduct
 ImportCredential=runduct-web-auth
 Restart=on-failure
 RestartSec=5s
@@ -44,6 +49,3 @@ LockPersonality=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
-
-[Install]
-WantedBy=multi-user.target

@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
@@ -34,7 +35,7 @@ def _assert_env_key(key: str) -> str:
     return key
 
 
-def _parse_override_env_json(raw: str | None) -> dict[str, str]:
+def _parse_override_env_json(raw: str | None) -> Mapping[str, str]:
     if raw is None or not raw.strip():
         return {}
     obj = cast(object, json.loads(raw))
@@ -50,7 +51,7 @@ def _parse_override_env_json(raw: str | None) -> dict[str, str]:
     return env
 
 
-def _parse_cli_env(items: list[str] | None) -> dict[str, str]:
+def _parse_cli_env(items: Sequence[str] | None) -> Mapping[str, str]:
     if not items:
         return {}
     env: dict[str, str] = {}

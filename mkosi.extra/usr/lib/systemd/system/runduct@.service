@@ -20,6 +20,7 @@ TimeoutStopSec=15s
 
 # Outer nspawn isolates the host; lock each pipeline to its own state dir and private /tmp
 ProtectSystem=strict
+InaccessiblePaths=-/run/runduct-api
 PrivateTmp=yes
 NoNewPrivileges=yes
 CapabilityBoundingSet=

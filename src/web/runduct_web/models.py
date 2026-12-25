@@ -2,12 +2,12 @@
 """Immutable data models for runduct-web."""
 
 import secrets
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import ClassVar, NotRequired, Self, TypedDict
+from typing import NotRequired, Self, TypedDict
 
 type EnvItem = str | tuple[str, str]
 
@@ -66,7 +66,7 @@ def _strip_or_none(value: str | None) -> str | None:
     return (value.strip() or None) if value is not None else None
 
 
-def _parse_env_items(raw: list[str | dict[str, str]]) -> tuple[EnvItem, ...]:
+def _parse_env_items(raw: Sequence[str | Mapping[str, str]]) -> tuple[EnvItem, ...]:
     items: list[EnvItem] = []
     for entry in raw:
         if isinstance(entry, str):
@@ -98,7 +98,6 @@ class WebConfig:
     runduct_bin: str = "runduct"
     state_base: Path = Path("/var/lib/runduct")
     auth: tuple[str, str] | None = field(default=None, repr=False)
-    enable_api: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,8 +180,6 @@ class PipelineView:
                     defaults[key] = val
         return tuple(defaults.items())
 
-    _NONCE_BYTES: ClassVar[int] = 4
-
     @property
     def static_unit(self) -> str:
         return f"{'runduct-stream' if self.kind is PipelineKind.STREAM else 'runduct'}@{self.id}.service"
@@ -193,14 +190,14 @@ class PipelineView:
 
     @property
     def transient_glob(self) -> str:
-        return f"{self.transient_prefix}{'?' * (self._NONCE_BYTES * 2)}.service"
+        return f"{self.transient_prefix}????????.service"
 
     @property
     def journal_units(self) -> tuple[str, ...]:
         return (self.static_unit, self.transient_glob)
 
     def generate_transient_unit(self) -> str:
-        return f"{self.transient_prefix}{secrets.token_hex(self._NONCE_BYTES)}.service"
+        return f"{self.transient_prefix}{secrets.token_hex(4)}.service"
 
     def matches_unit(self, unit: str) -> bool:
         if unit == self.static_unit:
@@ -208,9 +205,7 @@ class PipelineView:
         if not (unit.startswith(self.transient_prefix) and unit.endswith(".service")):
             return False
         nonce = unit.removeprefix(self.transient_prefix).removesuffix(".service")
-        return len(nonce) == self._NONCE_BYTES * 2 and all(
-            c in "0123456789abcdef" for c in nonce
-        )
+        return len(nonce) == 8 and all(c in "0123456789abcdef" for c in nonce)
 
     @property
     def step_map(self) -> Mapping[str, StepView]:
@@ -345,15 +340,6 @@ class StepLogs:
             "stderr_truncated": self.stderr_truncated,
             "error": self.error,
         }
-
-
-@dataclass(frozen=True, slots=True)
-class StepScript:
-    step: str
-    path: Path
-    content: str | None
-    truncated: bool = False
-    error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

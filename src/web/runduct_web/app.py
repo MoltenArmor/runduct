@@ -1,7 +1,6 @@
 # pyright: standard
-"""Ludic ASGI application and CLI entrypoint for runduct-web."""
+"""Stateless Ludic ASGI application factories for runduct-web and runduct-api."""
 
-import argparse
 import base64
 import hmac
 import json
@@ -32,7 +31,6 @@ from runduct_web.components import (
     StepConfContent,
     StepLogsPanel,
     StepLogsUpdate,
-    StepScriptContent,
     UnitList,
 )
 from runduct_web.models import (
@@ -52,7 +50,6 @@ from runduct_web.sources import (
     load_step_events,
     parse_env_pairs,
     read_step_logs,
-    read_step_script,
 )
 
 
@@ -75,16 +72,19 @@ def _get_query_param(request: Request, name: str) -> str | None:
     return v if (v := raw.strip()) else None
 
 
-async def _read_form(request: Request) -> Mapping[str, list[str]]:
-    return parse_qs(
-        (await request.body()).decode("utf-8", errors="replace"),
-        keep_blank_values=True,
-    )
+async def _read_form(request: Request) -> Mapping[str, tuple[str, ...]]:
+    return {
+        k: tuple(v)
+        for k, v in parse_qs(
+            (await request.body()).decode("utf-8", errors="replace"),
+            keep_blank_values=True,
+        ).items()
+    }
 
 
 def _get_request_param(
     request: Request,
-    form: Mapping[str, list[str]],
+    form: Mapping[str, tuple[str, ...]],
     name: str,
 ) -> str | None:
     if (vals := form.get(name)) and (v := vals[0].strip()):
@@ -93,11 +93,11 @@ def _get_request_param(
 
 
 def _get_env_pairs(
-    form: Mapping[str, list[str]],
+    form: Mapping[str, tuple[str, ...]],
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return (
-        tuple(keys) if (keys := form.get("env_key")) is not None else (),
-        tuple(vals) if (vals := form.get("env_val")) is not None else (),
+        keys if (keys := form.get("env_key")) is not None else (),
+        vals if (vals := form.get("env_val")) is not None else (),
     )
 
 
@@ -148,19 +148,10 @@ class _BasicAuthMiddleware:
         if scope["type"] == "http" and not _is_authorized(
             Headers(scope=scope).get("authorization"), self.auth
         ):
-            headers = {"WWW-Authenticate": 'Basic realm="runduct"'}
-            await (
-                JSONResponse(
-                    {"error": "Authentication required"},
-                    status_code=401,
-                    headers=headers,
-                )
-                if scope["path"].startswith("/api/")
-                else Response(
-                    "Authentication required",
-                    status_code=401,
-                    headers=headers,
-                )
+            await Response(
+                "Authentication required",
+                status_code=401,
+                headers={"WWW-Authenticate": 'Basic realm="runduct"'},
             )(scope, receive, send)
             return
         await self.app(scope, receive, send)
@@ -413,336 +404,383 @@ class _WebViews:
         )
 
 
-def create_app(cfg: WebConfig) -> LudicApp:
-    """Build a stateless LudicApp bound to a fixed pipelines directory."""
-    app, views = (
-        LudicApp(
-            middleware=(
-                [Middleware(_BasicAuthMiddleware, auth=cfg.auth)]
-                if cfg.auth is not None
-                else None
-            )
-        ),
-        _WebViews(cfg),
-    )
+class AppFactory:
+    """Stateless ASGI application factories for runduct-web and runduct-api."""
 
-    @app.get("/")
-    def index() -> Page:
-        try:
+    @staticmethod
+    def _load_config(*, with_auth: bool) -> WebConfig:
+        if (raw_dir := _getenv_safe("RUNDUCT_PIPELINES_DIR")) is None:
+            raise ValueError("RUNDUCT_PIPELINES_DIR is required")
+        pipelines_dir = Path(raw_dir).expanduser().resolve()
+        if not pipelines_dir.is_dir():
+            raise FileNotFoundError(f"Pipelines directory not found: {pipelines_dir}")
+
+        auth: tuple[str, str] | None = None
+        if with_auth:
+            auth_file, auth_env = (
+                _getenv_safe("RUNDUCT_WEB_AUTH_FILE"),
+                os.getenv("RUNDUCT_WEB_AUTH"),
+            )
+            if auth_file is not None and auth_env is not None:
+                raise ValueError(
+                    "RUNDUCT_WEB_AUTH_FILE cannot be combined with RUNDUCT_WEB_AUTH"
+                )
+            if auth_file is not None:
+                auth = _parse_basic_auth(
+                    Path(auth_file).expanduser().read_text(encoding="utf-8")
+                )
+            elif auth_env is not None:
+                auth = _parse_basic_auth(auth_env)
+            elif (creds_dir := _getenv_safe("CREDENTIALS_DIRECTORY")) is not None and (
+                cred_file := Path(creds_dir) / "runduct-web-auth"
+            ).is_file():
+                auth = _parse_basic_auth(cred_file.read_text(encoding="utf-8"))
+
+        return WebConfig(
+            pipelines_dir=pipelines_dir,
+            runduct_bin=(
+                v if (v := _getenv_safe("RUNDUCT_BIN")) is not None else "runduct"
+            ),
+            state_base=Path(
+                v
+                if (v := _getenv_safe("RUNDUCT_STATE_BASE")) is not None
+                else "/var/lib/runduct"
+            )
+            .expanduser()
+            .resolve(),
+            auth=auth,
+        )
+
+    @staticmethod
+    def create_web(cfg: WebConfig | None = None) -> LudicApp:
+        """ASGI factory for the stateless HTMX WebUI (optional Basic Auth)."""
+        cfg = AppFactory._load_config(with_auth=True) if cfg is None else cfg
+        app, views = (
+            LudicApp(
+                middleware=(
+                    (Middleware(_BasicAuthMiddleware, auth=cfg.auth),)
+                    if cfg.auth is not None
+                    else None
+                ),
+            ),
+            _WebViews(cfg),
+        )
+
+        @app.get("/")
+        def index() -> Page:
+            try:
+                pipelines = fetch_pipelines(cfg)
+            except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                return Page(
+                    UnitList(pipelines=(), units=UnitSnapshot()),
+                    EmptyMain(pipelines_dir=str(cfg.pipelines_dir), error=str(exc)),
+                    title="runduct",
+                )
+
+            units = Systemd.fetch_units(pipelines)
+            if not pipelines:
+                return Page(
+                    UnitList(pipelines=pipelines, units=units),
+                    EmptyMain(pipelines_dir=str(cfg.pipelines_dir)),
+                    title="runduct",
+                )
+
+            return views.build_pipeline_page(pipelines, pipelines[0], units=units)
+
+        @app.get("/partials/units")
+        def partial_units(request: Request) -> UnitList:
             pipelines = fetch_pipelines(cfg)
-        except (OSError, RuntimeError, ValueError, TypeError) as exc:
-            return Page(
-                UnitList(pipelines=(), units=UnitSnapshot()),
-                EmptyMain(pipelines_dir=str(cfg.pipelines_dir), error=str(exc)),
-                title="runduct",
+            return UnitList(
+                pipelines=pipelines,
+                units=Systemd.fetch_units(pipelines),
+                active_id=_get_query_param(request, "active"),
             )
 
-        units = Systemd.fetch_units(pipelines)
-        if not pipelines:
-            return Page(
-                UnitList(pipelines=pipelines, units=units),
-                EmptyMain(pipelines_dir=str(cfg.pipelines_dir)),
-                title="runduct",
+        @app.get("/partials/env-row")
+        def partial_env_row() -> EnvRow:
+            return EnvRow()
+
+        @app.delete("/partials/env-row")
+        def delete_env_row() -> Response:
+            return Response(status_code=200, content="")
+
+        @app.get("/pipelines/{pipeline_id}")
+        def pipeline_detail(
+            request: Request,
+            pipeline_id: str,
+        ) -> Page | PipelineDetail | LudicResponse:
+            pipelines, pipeline = views.fetch_pipeline(pipeline_id)
+            if pipeline is None:
+                return _not_found(f"Unknown pipeline: {pipeline_id}")
+
+            run_id, step_name = (
+                _get_query_param(request, "run_id"),
+                _get_query_param(request, "step"),
+            )
+            if _is_fragment_request(request):
+                return views.build_pipeline_detail(
+                    pipeline,
+                    Systemd.fetch_units((pipeline,)),
+                    run_id=run_id,
+                    step_name=step_name,
+                )
+            return views.build_pipeline_page(
+                pipelines, pipeline, run_id=run_id, step_name=step_name
             )
 
-        return views.build_pipeline_page(pipelines, pipelines[0], units=units)
+        @app.get("/pipelines/{pipeline_id}/topology")
+        def pipeline_topology(
+            pipeline_id: str,
+        ) -> PipelineTopoContent | LudicResponse:
+            _, pipeline = views.fetch_pipeline(pipeline_id)
+            if pipeline is None:
+                return _not_found(f"Unknown pipeline: {pipeline_id}")
+            return PipelineTopoContent(pipeline=pipeline)
 
-    @app.get("/partials/units")
-    def partial_units(request: Request) -> UnitList:
-        pipelines = fetch_pipelines(cfg)
-        return UnitList(
-            pipelines=pipelines,
-            units=Systemd.fetch_units(pipelines),
-            active_id=_get_query_param(request, "active"),
-        )
-
-    @app.get("/partials/env-row")
-    def partial_env_row() -> EnvRow:
-        return EnvRow()
-
-    @app.delete("/partials/env-row")
-    def delete_env_row() -> Response:
-        return Response(status_code=200, content="")
-
-    @app.get("/pipelines/{pipeline_id}")
-    def pipeline_detail(
-        request: Request,
-        pipeline_id: str,
-    ) -> Page | PipelineDetail | LudicResponse:
-        pipelines, pipeline = views.fetch_pipeline(pipeline_id)
-        if pipeline is None:
-            return _not_found(f"Unknown pipeline: {pipeline_id}")
-
-        run_id, step_name = (
-            _get_query_param(request, "run_id"),
-            _get_query_param(request, "step"),
-        )
-        if _is_fragment_request(request):
-            return views.build_pipeline_detail(
+        @app.get("/pipelines/{pipeline_id}/status")
+        def pipeline_status(
+            request: Request,
+            pipeline_id: str,
+        ) -> StatusUpdate | LudicResponse:
+            pipelines, pipeline = views.fetch_pipeline(pipeline_id)
+            if pipeline is None:
+                return _not_found(f"Unknown pipeline: {pipeline_id}")
+            return views.build_status_update(
+                pipelines,
                 pipeline,
-                Systemd.fetch_units((pipeline,)),
-                run_id=run_id,
-                step_name=step_name,
+                run_id=_get_query_param(request, "run_id"),
+                selected_step=_get_query_param(request, "step"),
             )
-        return views.build_pipeline_page(
-            pipelines, pipeline, run_id=run_id, step_name=step_name
-        )
 
-    @app.get("/pipelines/{pipeline_id}/topology")
-    def pipeline_topology(
-        pipeline_id: str,
-    ) -> PipelineTopoContent | LudicResponse:
-        _, pipeline = views.fetch_pipeline(pipeline_id)
-        if pipeline is None:
-            return _not_found(f"Unknown pipeline: {pipeline_id}")
-        return PipelineTopoContent(pipeline=pipeline)
+        @app.post("/pipelines/{pipeline_id}/start")
+        async def pipeline_start(
+            request: Request,
+            pipeline_id: str,
+        ) -> StatusUpdate | LudicResponse:
+            pipelines, pipeline = views.fetch_pipeline(pipeline_id)
+            if pipeline is None:
+                return _not_found(f"Unknown pipeline: {pipeline_id}")
+            form = await _read_form(request)
+            return views.dispatch_start(
+                pipelines,
+                pipeline,
+                _get_env_pairs(form),
+                run_id=_get_query_param(request, "run_id"),
+                selected_step=_get_request_param(request, form, "step"),
+            )
 
-    @app.get("/pipelines/{pipeline_id}/status")
-    def pipeline_status(
-        request: Request,
-        pipeline_id: str,
-    ) -> StatusUpdate | LudicResponse:
-        pipelines, pipeline = views.fetch_pipeline(pipeline_id)
-        if pipeline is None:
-            return _not_found(f"Unknown pipeline: {pipeline_id}")
-        return views.build_status_update(
-            pipelines,
-            pipeline,
-            run_id=_get_query_param(request, "run_id"),
-            selected_step=_get_query_param(request, "step"),
-        )
+        @app.post("/pipelines/{pipeline_id}/stop")
+        async def pipeline_stop(
+            request: Request,
+            pipeline_id: str,
+        ) -> StatusUpdate | LudicResponse:
+            pipelines, pipeline = views.fetch_pipeline(pipeline_id)
+            if pipeline is None:
+                return _not_found(f"Unknown pipeline: {pipeline_id}")
 
-    @app.post("/pipelines/{pipeline_id}/start")
-    async def pipeline_start(
-        request: Request,
-        pipeline_id: str,
-    ) -> StatusUpdate | LudicResponse:
-        pipelines, pipeline = views.fetch_pipeline(pipeline_id)
-        if pipeline is None:
-            return _not_found(f"Unknown pipeline: {pipeline_id}")
-        form = await _read_form(request)
-        return views.dispatch_start(
-            pipelines,
-            pipeline,
-            _get_env_pairs(form),
-            run_id=_get_query_param(request, "run_id"),
-            selected_step=_get_request_param(request, form, "step"),
-        )
+            run_id, selected_step = (
+                _get_query_param(request, "run_id"),
+                _get_request_param(request, await _read_form(request), "step"),
+            )
+            if (unit := _get_query_param(request, "unit")) is not None:
+                if not pipeline.matches_unit(unit):
+                    return LudicResponse(
+                        MessageDanger(
+                            Title("Invalid unit"),
+                            f"Unit {unit!r} does not belong to {pipeline.id}",
+                        ),
+                        status_code=400,
+                    )
+                targets: tuple[str, ...] = (unit,)
+            else:
+                targets = tuple(
+                    u.unit
+                    for u in Systemd.fetch_units((pipeline,)).for_pipeline(pipeline.id)
+                )
 
-    @app.post("/pipelines/{pipeline_id}/stop")
-    async def pipeline_stop(
-        request: Request,
-        pipeline_id: str,
-    ) -> StatusUpdate | LudicResponse:
-        pipelines, pipeline = views.fetch_pipeline(pipeline_id)
-        if pipeline is None:
-            return _not_found(f"Unknown pipeline: {pipeline_id}")
+            try:
+                Systemd.stop_units(targets)
+            except RuntimeError as exc:
+                return views.build_status_update(
+                    pipelines,
+                    pipeline,
+                    run_id=run_id,
+                    selected_step=selected_step,
+                    action_error=str(exc),
+                )
 
-        run_id, selected_step = (
-            _get_query_param(request, "run_id"),
-            _get_request_param(request, await _read_form(request), "step"),
-        )
-        if (unit := _get_query_param(request, "unit")) is not None:
-            if not pipeline.matches_unit(unit):
+            return views.build_status_update(
+                pipelines,
+                pipeline,
+                run_id=run_id,
+                selected_step=selected_step,
+                wake_journal=bool(targets),
+            )
+
+        @app.post("/pipelines/{pipeline_id}/steps/{step}/run")
+        async def step_run(
+            request: Request,
+            pipeline_id: str,
+            step: str,
+        ) -> StatusUpdate | LudicResponse:
+            resolved = views.resolve_step(pipeline_id, step)
+            if isinstance(resolved, LudicResponse):
+                return resolved
+            pipelines, pipeline, step_view = resolved
+
+            if pipeline.kind is PipelineKind.STREAM:
                 return LudicResponse(
                     MessageDanger(
-                        Title("Invalid unit"),
-                        f"Unit {unit!r} does not belong to {pipeline.id}",
+                        Title("Invalid action"),
+                        "stream pipelines do not support single-step execution",
                     ),
                     status_code=400,
                 )
-            targets: tuple[str, ...] = (unit,)
-        else:
-            targets = tuple(
-                u.unit
-                for u in Systemd.fetch_units((pipeline,)).for_pipeline(pipeline.id)
-            )
 
-        try:
-            Systemd.stop_units(targets)
-        except RuntimeError as exc:
-            return views.build_status_update(
+            form = await _read_form(request)
+            run_id, selected_step = (
+                _get_query_param(request, "run_id"),
+                _get_request_param(request, form, "step"),
+            )
+            resume = run_id if pipeline.kind is PipelineKind.ARTIFACT else None
+            if (
+                pipeline.kind is PipelineKind.ARTIFACT
+                and step_view.inputs
+                and resume is None
+            ):
+                return views.build_status_update(
+                    pipelines,
+                    pipeline,
+                    selected_step=selected_step,
+                    action_error=f"Step {step!r} requires upstream inputs; select a previous run first",
+                )
+
+            return views.dispatch_start(
                 pipelines,
                 pipeline,
+                _get_env_pairs(form),
+                step=step,
+                resume=resume,
                 run_id=run_id,
                 selected_step=selected_step,
-                action_error=str(exc),
             )
 
-        return views.build_status_update(
-            pipelines,
-            pipeline,
-            run_id=run_id,
-            selected_step=selected_step,
-            wake_journal=bool(targets),
-        )
+        @app.get("/pipelines/{pipeline_id}/step-logs")
+        def step_logs(
+            request: Request,
+            pipeline_id: str,
+        ) -> StepLogsUpdate | StepLogsPanel | LudicResponse:
+            _, pipeline = views.fetch_pipeline(pipeline_id)
+            if pipeline is None:
+                return _not_found(f"Unknown pipeline: {pipeline_id}")
 
-    @app.post("/pipelines/{pipeline_id}/steps/{step}/run")
-    async def step_run(
-        request: Request,
-        pipeline_id: str,
-        step: str,
-    ) -> StatusUpdate | LudicResponse:
-        resolved = views.resolve_step(pipeline_id, step)
-        if isinstance(resolved, LudicResponse):
-            return resolved
-        pipelines, pipeline, step_view = resolved
-
-        if pipeline.kind is PipelineKind.STREAM:
-            return LudicResponse(
-                MessageDanger(
-                    Title("Invalid action"),
-                    "stream pipelines do not support single-step execution",
-                ),
-                status_code=400,
+            run_id, step, is_poll = (
+                _get_query_param(request, "run_id"),
+                _get_query_param(request, "step"),
+                _get_query_param(request, "poll") == "1",
             )
+            if step is not None and step not in pipeline.step_map:
+                return _not_found(f"Unknown step {step!r} on pipeline {pipeline_id!r}")
 
-        form = await _read_form(request)
-        run_id, selected_step = (
-            _get_query_param(request, "run_id"),
-            _get_request_param(request, form, "step"),
-        )
-        resume = run_id if pipeline.kind is PipelineKind.ARTIFACT else None
-        if (
-            pipeline.kind is PipelineKind.ARTIFACT
-            and step_view.inputs
-            and resume is None
-        ):
-            return views.build_status_update(
-                pipelines,
-                pipeline,
-                selected_step=selected_step,
-                action_error=f"Step {step!r} requires upstream inputs; select a previous run first",
+            runs, selected_run, events = views.fetch_run_snapshot(
+                pipeline, run_id=run_id
             )
+            if step is None:
+                return StepLogsUpdate(
+                    pipeline=pipeline,
+                    runs=runs,
+                    run_id=selected_run.run_id if selected_run is not None else None,
+                    step_to_status=events.statuses,
+                    step_to_notification=events.notifications,
+                )
 
-        return views.dispatch_start(
-            pipelines,
-            pipeline,
-            _get_env_pairs(form),
-            step=step,
-            resume=resume,
-            run_id=run_id,
-            selected_step=selected_step,
-        )
+            if selected_run is None:
+                return StepLogsUpdate(
+                    pipeline=pipeline,
+                    runs=runs,
+                    run_id=None,
+                    step_to_status=events.statuses,
+                    step_to_notification=events.notifications,
+                    message=(
+                        f"Run {run_id!r} not found for {pipeline.id}."
+                        if run_id is not None
+                        else (
+                            f"No recorded runs yet for {pipeline.id}."
+                            if not runs
+                            else None
+                        )
+                    ),
+                )
 
-    @app.get("/pipelines/{pipeline_id}/step-logs")
-    def step_logs(
-        request: Request,
-        pipeline_id: str,
-    ) -> StepLogsUpdate | StepLogsPanel | LudicResponse:
-        _, pipeline = views.fetch_pipeline(pipeline_id)
-        if pipeline is None:
-            return _not_found(f"Unknown pipeline: {pipeline_id}")
+            logs = read_step_logs(
+                selected_run.run_dir,
+                step,
+                events.statuses.get(step),
+                cached_from=events.cached_from.get(step),
+                notification=events.notifications.get(step),
+            )
+            if is_poll:
+                return StepLogsPanel(
+                    pipeline_id=pipeline.id,
+                    run_id=selected_run.run_id,
+                    step_logs=logs,
+                )
 
-        run_id, step, is_poll = (
-            _get_query_param(request, "run_id"),
-            _get_query_param(request, "step"),
-            _get_query_param(request, "poll") == "1",
-        )
-        if step is not None and step not in pipeline.step_map:
-            return _not_found(f"Unknown step {step!r} on pipeline {pipeline_id!r}")
-
-        runs, selected_run, events = views.fetch_run_snapshot(pipeline, run_id=run_id)
-        if step is None:
             return StepLogsUpdate(
                 pipeline=pipeline,
                 runs=runs,
-                run_id=selected_run.run_id if selected_run is not None else None,
-                step_to_status=events.statuses,
-                step_to_notification=events.notifications,
-            )
-
-        if selected_run is None:
-            return StepLogsUpdate(
-                pipeline=pipeline,
-                runs=runs,
-                run_id=None,
-                step_to_status=events.statuses,
-                step_to_notification=events.notifications,
-                message=(
-                    f"Run {run_id!r} not found for {pipeline.id}."
-                    if run_id is not None
-                    else (
-                        f"No recorded runs yet for {pipeline.id}." if not runs else None
-                    )
-                ),
-            )
-
-        logs = read_step_logs(
-            selected_run.run_dir,
-            step,
-            events.statuses.get(step),
-            cached_from=events.cached_from.get(step),
-            notification=events.notifications.get(step),
-        )
-        if is_poll:
-            return StepLogsPanel(
-                pipeline_id=pipeline.id,
                 run_id=selected_run.run_id,
+                step_to_status=events.statuses,
+                step_to_notification=events.notifications,
                 step_logs=logs,
             )
 
-        return StepLogsUpdate(
-            pipeline=pipeline,
-            runs=runs,
-            run_id=selected_run.run_id,
-            step_to_status=events.statuses,
-            step_to_notification=events.notifications,
-            step_logs=logs,
-        )
+        @app.get("/pipelines/{pipeline_id}/steps/{step}/conf")
+        def step_conf(
+            pipeline_id: str,
+            step: str,
+        ) -> StepConfContent | LudicResponse:
+            resolved = views.resolve_step(pipeline_id, step)
+            if isinstance(resolved, LudicResponse):
+                return resolved
+            _, pipeline, step_view = resolved
+            return StepConfContent(pipeline_kind=pipeline.kind, step=step_view)
 
-    @app.get("/pipelines/{pipeline_id}/steps/{step}/script")
-    def step_script(
-        pipeline_id: str,
-        step: str,
-    ) -> StepScriptContent | LudicResponse:
-        resolved = views.resolve_step(pipeline_id, step)
-        if isinstance(resolved, LudicResponse):
-            return resolved
-        _, _, step_view = resolved
+        @app.get("/pipelines/{pipeline_id}/logs")
+        def pipeline_logs(
+            request: Request,
+            pipeline_id: str,
+        ) -> JournalPanel | JournalPollResult | LudicResponse:
+            if _get_query_param(request, "closed") == "1":
+                return JournalPanel(pipeline_id=pipeline_id)
 
-        return StepScriptContent(script=read_step_script(step_view.entry, step))
+            _, pipeline = views.fetch_pipeline(pipeline_id)
+            if pipeline is None:
+                return _not_found(f"Unknown pipeline: {pipeline_id}")
 
-    @app.get("/pipelines/{pipeline_id}/steps/{step}/conf")
-    def step_conf(
-        pipeline_id: str,
-        step: str,
-    ) -> StepConfContent | LudicResponse:
-        resolved = views.resolve_step(pipeline_id, step)
-        if isinstance(resolved, LudicResponse):
-            return resolved
-        _, pipeline, step_view = resolved
-        return StepConfContent(pipeline_kind=pipeline.kind, step=step_view)
+            is_busy = bool(Systemd.fetch_units((pipeline,)).for_pipeline(pipeline.id))
+            if _get_query_param(request, "poll") == "1":
+                cursor = _get_query_param(request, "cursor")
+                return JournalPollResult(
+                    pipeline_id=pipeline.id,
+                    batch=Systemd.fetch_journal(pipeline.journal_units, cursor=cursor),
+                    is_busy=is_busy,
+                    had_cursor=cursor is not None,
+                )
 
-    @app.get("/pipelines/{pipeline_id}/logs")
-    def pipeline_logs(
-        request: Request,
-        pipeline_id: str,
-    ) -> JournalPanel | JournalPollResult | LudicResponse:
-        if _get_query_param(request, "closed") == "1":
-            return JournalPanel(pipeline_id=pipeline_id)
-
-        _, pipeline = views.fetch_pipeline(pipeline_id)
-        if pipeline is None:
-            return _not_found(f"Unknown pipeline: {pipeline_id}")
-
-        is_busy = bool(Systemd.fetch_units((pipeline,)).for_pipeline(pipeline.id))
-        if _get_query_param(request, "poll") == "1":
-            cursor = _get_query_param(request, "cursor")
-            return JournalPollResult(
+            return JournalPanel(
                 pipeline_id=pipeline.id,
-                batch=Systemd.fetch_journal(pipeline.journal_units, cursor=cursor),
+                batch=Systemd.fetch_journal(pipeline.journal_units),
                 is_busy=is_busy,
-                had_cursor=cursor is not None,
             )
 
-        return JournalPanel(
-            pipeline_id=pipeline.id,
-            batch=Systemd.fetch_journal(pipeline.journal_units),
-            is_busy=is_busy,
-        )
+        return app
 
-    if cfg.enable_api:
+    @staticmethod
+    def create_api(cfg: WebConfig | None = None) -> LudicApp:
+        """ASGI factory for the unauthenticated internal JSON REST API (/api/*)."""
+        cfg = AppFactory._load_config(with_auth=False) if cfg is None else cfg
+        app, views = LudicApp(), _WebViews(cfg)
 
         @app.get("/api/pipelines")
         def api_list_pipelines() -> JSONResponse:
@@ -956,155 +994,4 @@ def create_app(cfg: WebConfig) -> LudicApp:
                 ).to_json()
             )
 
-    return app
-
-
-def main() -> None:
-    import uvicorn
-
-    parser = argparse.ArgumentParser(
-        prog="runduct-web",
-        description="Minimal Ludic + HTMX WebUI for systemd-managed runduct pipelines",
-    )
-    parser.add_argument(
-        "pipelines_dir",
-        nargs="?",
-        default=_getenv_safe("RUNDUCT_PIPELINES_DIR"),
-        help="Directory containing <type>@<name> pipelines (or set RUNDUCT_PIPELINES_DIR)",
-    )
-    parser.add_argument(
-        "--runduct-bin",
-        default=None,
-        help="Path to the runduct executable (or set RUNDUCT_BIN)",
-    )
-    parser.add_argument(
-        "--state-base",
-        default=None,
-        help="Base directory of per-pipeline state dirs (default: /var/lib/runduct)",
-    )
-    parser.add_argument(
-        "--host",
-        default=None,
-        help="Bind TCP host (default: $RUNDUCT_WEB_HOST or 127.0.0.1)",
-    )
-    parser.add_argument(
-        "--port",
-        type=int,
-        default=None,
-        help="Bind TCP port (default: $RUNDUCT_WEB_PORT or 8000)",
-    )
-    parser.add_argument(
-        "--uds",
-        default=_getenv_safe("RUNDUCT_WEB_UDS"),
-        help="Bind Unix domain socket path instead of TCP (or set RUNDUCT_WEB_UDS)",
-    )
-    parser.add_argument(
-        "--auth-file",
-        default=_getenv_safe("RUNDUCT_WEB_AUTH_FILE"),
-        help=(
-            "Path to file containing HTTP Basic Auth 'user:password' "
-            "(or set RUNDUCT_WEB_AUTH_FILE / RUNDUCT_WEB_AUTH, or provide systemd credential 'runduct-web-auth')"
-        ),
-    )
-    parser.add_argument(
-        "--enable-api",
-        action="store_true",
-        default=(
-            (v := _getenv_safe("RUNDUCT_WEB_ENABLE_API")) is not None
-            and v.lower() in ("1", "true", "yes")
-        ),
-        help="Enable JSON REST API under /api/* (or set RUNDUCT_WEB_ENABLE_API=1)",
-    )
-    args = parser.parse_args()
-
-    uds = v if args.uds is not None and (v := str(args.uds).strip()) else None
-    if uds is not None and (args.host is not None or args.port is not None):
-        parser.error("--uds cannot be combined with --host or --port")
-
-    auth_file, auth_env = (
-        v
-        if args.auth_file is not None and (v := str(args.auth_file).strip())
-        else None,
-        os.getenv("RUNDUCT_WEB_AUTH"),
-    )
-    if auth_file is not None and auth_env is not None:
-        parser.error("--auth-file cannot be combined with RUNDUCT_WEB_AUTH")
-    del parser
-
-    auth: tuple[str, str] | None = None
-    if auth_file is not None:
-        auth = _parse_basic_auth(
-            Path(auth_file).expanduser().read_text(encoding="utf-8")
-        )
-    elif auth_env is not None:
-        auth = _parse_basic_auth(auth_env)
-    elif (creds_dir := _getenv_safe("CREDENTIALS_DIRECTORY")) is not None and (
-        cred_file := Path(creds_dir) / "runduct-web-auth"
-    ).is_file():
-        auth = _parse_basic_auth(cred_file.read_text(encoding="utf-8"))
-    del auth_file, auth_env
-
-    if args.pipelines_dir is None or not (tmp := str(args.pipelines_dir).strip()):
-        raise ValueError(
-            "pipelines_dir is required (pass as argument or set RUNDUCT_PIPELINES_DIR)"
-        )
-    pipelines_dir = Path(tmp).expanduser().resolve()
-    del tmp
-    if not pipelines_dir.is_dir():
-        raise FileNotFoundError(f"Pipelines directory not found: {pipelines_dir}")
-
-    app = create_app(
-        WebConfig(
-            pipelines_dir=pipelines_dir,
-            runduct_bin=(
-                args.runduct_bin
-                if args.runduct_bin is not None
-                else (
-                    v if (v := _getenv_safe("RUNDUCT_BIN")) is not None else "runduct"
-                )
-            ),
-            state_base=Path(
-                args.state_base
-                if args.state_base is not None
-                else (
-                    v
-                    if (v := _getenv_safe("RUNDUCT_STATE_BASE")) is not None
-                    else "/var/lib/runduct"
-                )
-            )
-            .expanduser()
-            .resolve(),
-            auth=auth,
-            enable_api=args.enable_api,
-        )
-    )
-    del pipelines_dir, auth
-
-    if uds is not None:
-        uvicorn.run(app, uds=str(Path(uds).expanduser()))
-    else:
-        uvicorn.run(
-            app,
-            host=(
-                args.host
-                if args.host is not None
-                else (
-                    v
-                    if (v := _getenv_safe("RUNDUCT_WEB_HOST")) is not None
-                    else "127.0.0.1"
-                )
-            ),
-            port=(
-                args.port
-                if args.port is not None
-                else (
-                    int(v)
-                    if (v := _getenv_safe("RUNDUCT_WEB_PORT")) is not None
-                    else 8000
-                )
-            ),
-        )
-
-
-if __name__ == "__main__":
-    main()
+        return app

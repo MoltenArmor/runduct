@@ -12,9 +12,6 @@ dependencies = [
     "uvicorn",
 ]
 
-[project.scripts]
-runduct-web = "runduct_web.app:main"
-
 [tool.setuptools.packages.find]
 include = ["runduct_web*"]
 

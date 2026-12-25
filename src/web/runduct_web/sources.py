@@ -20,7 +20,6 @@ from runduct_web.models import (
     RunView,
     StepEvents,
     StepLogs,
-    StepScript,
     UnitListEntry,
     UnitSnapshot,
     UnitState,
@@ -410,30 +409,4 @@ def read_step_logs(
         stdout_truncated=stdout_trunc,
         stderr_truncated=stderr_trunc,
         error="; ".join(errors) if errors else None,
-    )
-
-
-def read_step_script(
-    entry: Path,
-    step: str,
-    *,
-    max_bytes: int = 128 * 1024,
-) -> StepScript:
-    """Read a step's `run` entrypoint script (read-only, leading preview)."""
-    try:
-        with open(entry, "rb") as fp:
-            data = fp.read(max_bytes + 1)
-    except FileNotFoundError:
-        return StepScript(step=step, path=entry, content=None)
-    except OSError as exc:
-        return StepScript(step=step, path=entry, content=None, error=str(exc))
-
-    truncated = len(data) > max_bytes
-    if truncated:
-        data = data[:max_bytes]
-    return StepScript(
-        step=step,
-        path=entry,
-        content=data.decode("utf-8", errors="replace"),
-        truncated=truncated,
     )

@@ -229,7 +229,7 @@ def build_step_env(
     *,
     override_env: Mapping[str, str] | None = None,
     extra_env: Mapping[str, str] | None = None,
-) -> dict[str, str]:
+) -> Mapping[str, str]:
     env = {k: v for k in BASE_ENV_KEYS if (v := os.getenv(k)) is not None}
     if (
         "XDG_CACHE_HOME" not in env

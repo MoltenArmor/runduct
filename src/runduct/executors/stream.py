@@ -46,7 +46,7 @@ from runduct.state import RunLayout, open_run, reset_dir
 def _build_pipe_env(
     step: StepSpec,
     ref_to_fifo: Mapping[PortRef, Path],
-) -> dict[str, str]:
+) -> Mapping[str, str]:
     env: dict[str, str] = {}
     for port, ref in step.inputs.items():
         if (fifo := ref_to_fifo.get(ref)) is None:
@@ -66,7 +66,7 @@ def _build_pipe_env(
 def _setup_channels(
     spec: PipelineSpec,
     layout: RunLayout,
-) -> tuple[dict[str, int], dict[str, int], dict[PortRef, Path]]:
+) -> tuple[Mapping[str, int], Mapping[str, int], Mapping[PortRef, Path]]:
     step_to_stdin: dict[str, int] = {}
     step_to_stdout: dict[str, int] = {}
     ref_to_fifo: dict[PortRef, Path] = {}
