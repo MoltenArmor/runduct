@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${GIT_REPO:?GIT_REPO is required (e.g. --env GIT_REPO=https://github.com/org/repo.git)}"
+
+args=(-w -i "${INTERVAL:?}")
+if [[ "${EMIT_INITIAL:?}" == "1" ]]; then
+    args+=(-e)
+fi
+
+exec "${RUNDUCT_STEP_DIR}/../../_shared/git-sync.sh" "${args[@]}" "${GIT_REPO}" "${GIT_REF:-}"

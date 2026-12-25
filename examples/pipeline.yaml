@@ -1,0 +1,8 @@
+description: Poll a Git repository and trigger another pipeline via runduct-api UDS on new commits
+env:
+  - GIT_REPO
+  - GIT_REF
+  - TARGET_PIPELINE
+  - PAYLOAD: "{}"
+  - INTERVAL: "60"
+  - EMIT_INITIAL: "0"
