@@ -243,7 +243,7 @@ systemctl start runduct@artifact@gpu-train.service
 - **Per-unit customization**:
   - Static units: `systemctl edit <unit>` (`EnvironmentFile=`, `LoadCredential=`, `LoadCredentialEncrypted=`, `ReadWritePaths=`, `PrivateNetwork=yes`).
   - Transient runs: prefix drop-in under `/etc/systemd/system/runduct-run-<kind>-<name>-.service.d/`.
-  - **Systemd credentials**: `CREDENTIALS_DIRECTORY` is forwarded to every step automatically, so steps can read secrets directly from `$CREDENTIALS_DIRECTORY/<id>` without granting `User=runduct` access to host secret files (inside an nspawn container, pass credentials on `systemd-nspawn@runduct.service` and import them into inner units with `ImportCredential=`).
+  - **Systemd credentials**: `CREDENTIALS_DIRECTORY` is forwarded to every step automatically, so steps can read secrets directly from `$CREDENTIALS_DIRECTORY/<id>` without granting `User=runduct` access to host secret files (inside an nspawn container, forward credentials via `LoadCredentialEncrypted=` + `--load-credential=<id>:<id>` on `systemd-nspawn@runduct.service` and import them into inner units with `ImportCredential=`).
 - **Filesystem permissions**:
   - Keep binaries, venvs, and pipeline directories world-readable/executable (`0755` / `0644`).
   - Place them outside `/home` and `/root` (`ProtectHome=yes`, e.g. `UV_PYTHON_INSTALL_DIR=/opt/python`).
@@ -289,7 +289,7 @@ systemctl daemon-reload && systemctl enable --now runduct-web.service
   - Optional HTTP Basic Auth protecting both UI and `/api/*`, configured with a single-line `user:password` value (UTF-8, optional trailing newline; password may contain `:`) via (highest to lowest): `--auth-file` (`RUNDUCT_WEB_AUTH_FILE`), `RUNDUCT_WEB_AUTH`, or systemd credential **`runduct-web-auth`** (`$CREDENTIALS_DIRECTORY/runduct-web-auth`, auto-imported by `runduct-web.service` when present):
     - **Systemd credential (recommended)**:
       - Host (`systemctl edit runduct-web.service`): add `LoadCredentialEncrypted=runduct-web-auth:/etc/credstore.encrypted/runduct-web-auth` (no `ExecStart=` override needed).
-      - Nspawn container (`systemd/systemd-nspawn@runduct.service.d/10-credential.conf`): copy the drop-in to `/etc/systemd/system/` (or add the same `LoadCredentialEncrypted=runduct-web-auth:...` via `systemctl edit systemd-nspawn@runduct.service`); host PID 1 decrypts and forwards it into the read-only container automatically.
+      - Nspawn container (`systemd/systemd-nspawn@runduct.service.d/10-credential.conf`): copy the drop-in to `/etc/systemd/system/` (combines `LoadCredentialEncrypted=runduct-web-auth:...` with `--load-credential=runduct-web-auth:runduct-web-auth` on `systemd-nspawn`, since nspawn only forwards credentials explicitly named via `--load-credential=`). Host PID 1 decrypts the credential and nspawn forwards it into the read-only container's `/run/host/credentials/`.
     - **Plaintext file (`--auth-file` / `RUNDUCT_WEB_AUTH_FILE`)**: pass a path directly on the host, or bind-mount a file into the nspawn container via `BindReadOnly=/etc/runduct/web.auth:/etc/runduct/web.auth:rootidmap` and point `RUNDUCT_WEB_AUTH_FILE` to it.
 - **REST API** (opt-in via `--enable-api` or `RUNDUCT_WEB_ENABLE_API=1`, served on the same socket):
   - `GET /api/pipelines`, `GET /api/pipelines/{id}`
