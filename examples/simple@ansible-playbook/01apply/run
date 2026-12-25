@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export ANSIBLE_HOME="${RUNDUCT_CACHE_DIR}/.ansible"
+export ANSIBLE_LOCAL_TEMP="${RUNDUCT_WORK_DIR}/.ansible-tmp"
+
+args=(-i "${INVENTORY:?}")
+if [[ "${CHECK_MODE:?}" == "1" ]]; then
+    args+=(--check --diff)
+fi
+if [[ -n "${CREDENTIALS_DIRECTORY:-}" ]]; then
+    if [[ -f "${CREDENTIALS_DIRECTORY}/deploy-key" ]]; then
+        args+=(--private-key "${CREDENTIALS_DIRECTORY}/deploy-key")
+    fi
+    if [[ -f "${CREDENTIALS_DIRECTORY}/vault-pass" ]]; then
+        args+=(--vault-password-file "${CREDENTIALS_DIRECTORY}/vault-pass")
+    fi
+fi
+if [[ -n "${EXTRA_ARGS:-}" ]]; then
+    read -ra extra <<< "${EXTRA_ARGS}"
+    args+=("${extra[@]}")
+fi
+
+cd "${RUNDUCT_STEP_DIR}/.."
+exec ansible-playbook "${args[@]}" "${PLAYBOOK:?}"

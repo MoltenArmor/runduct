@@ -1,0 +1,6 @@
+description: Syntax-check and run an Ansible playbook (with systemd Credentials support)
+env:
+  - PLAYBOOK: example.yml
+  - INVENTORY: "localhost,"
+  - CHECK_MODE: "0"
+  - EXTRA_ARGS

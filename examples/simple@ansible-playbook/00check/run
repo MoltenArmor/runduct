@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export ANSIBLE_HOME="${RUNDUCT_CACHE_DIR}/.ansible"
+export ANSIBLE_LOCAL_TEMP="${RUNDUCT_WORK_DIR}/.ansible-tmp"
+
+args=(--syntax-check -i "${INVENTORY:?}")
+if [[ -n "${CREDENTIALS_DIRECTORY:-}" && -f "${CREDENTIALS_DIRECTORY}/vault-pass" ]]; then
+    args+=(--vault-password-file "${CREDENTIALS_DIRECTORY}/vault-pass")
+fi
+
+cd "${RUNDUCT_STEP_DIR}/.."
+exec ansible-playbook "${args[@]}" "${PLAYBOOK:?}"
