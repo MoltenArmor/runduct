@@ -6,7 +6,7 @@ ConditionPathIsDirectory=/pipelines/%i
 [Service]
 Type=notify
 User=runduct
-ExecStart=/opt/runduct/.venv/bin/runduct run /pipelines/%i
+ExecStart=/opt/runduct/.venv/bin/runduct run --no-capture /pipelines/%i
 Restart=on-failure
 RestartSec=5s
 

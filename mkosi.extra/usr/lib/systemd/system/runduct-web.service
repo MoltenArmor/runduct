@@ -6,8 +6,10 @@ ConditionPathIsDirectory=/pipelines
 
 [Service]
 Type=exec
-ExecStart=/opt/runduct/.venv/bin/runduct-web /pipelines --runduct-bin /opt/runduct/.venv/bin/runduct --host 0.0.0.0 --port 8000
+ExecStart=/opt/runduct/.venv/bin/runduct-web /pipelines --runduct-bin /opt/runduct/.venv/bin/runduct
 Environment=PYTHONUNBUFFERED=1
+Environment=RUNDUCT_WEB_HOST=0.0.0.0
+ImportCredential=runduct-web-auth
 Restart=on-failure
 RestartSec=5s
 

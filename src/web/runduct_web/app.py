@@ -1001,7 +1001,10 @@ def main() -> None:
     parser.add_argument(
         "--auth-file",
         default=_getenv_safe("RUNDUCT_WEB_AUTH_FILE"),
-        help="Path to file containing HTTP Basic Auth 'user:password' (or set RUNDUCT_WEB_AUTH_FILE / RUNDUCT_WEB_AUTH)",
+        help=(
+            "Path to file containing HTTP Basic Auth 'user:password' "
+            "(or set RUNDUCT_WEB_AUTH_FILE / RUNDUCT_WEB_AUTH, or provide systemd credential 'runduct-web-auth')"
+        ),
     )
     parser.add_argument(
         "--enable-api",
@@ -1035,6 +1038,10 @@ def main() -> None:
         )
     elif auth_env is not None:
         auth = _parse_basic_auth(auth_env)
+    elif (creds_dir := _getenv_safe("CREDENTIALS_DIRECTORY")) is not None and (
+        cred_file := Path(creds_dir) / "runduct-web-auth"
+    ).is_file():
+        auth = _parse_basic_auth(cred_file.read_text(encoding="utf-8"))
     del auth_file, auth_env
 
     if args.pipelines_dir is None or not (tmp := str(args.pipelines_dir).strip()):

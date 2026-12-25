@@ -52,6 +52,7 @@ BASE_ENV_KEYS = frozenset(
         "STATE_DIRECTORY",
         "LOGS_DIRECTORY",
         "CONFIGURATION_DIRECTORY",
+        "CREDENTIALS_DIRECTORY",
     }
 )
 OK_STATUSES = frozenset({StepStatus.SUCCEEDED, StepStatus.CACHED})
