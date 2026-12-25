@@ -256,9 +256,9 @@ def _prune_runs_dir(
     del queue, runs_root
 
     removed = tuple(
-        sorted(
-            d.name for d in all_runs if d.name not in keep_names and _try_remove_run(d)
-        )
+        d.name
+        for d in reversed(all_runs)
+        if d.name not in keep_names and _try_remove_run(d)
     )
     del all_runs, keep_names
 

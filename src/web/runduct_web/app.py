@@ -829,7 +829,7 @@ class AppFactory:
                 return _api_error(f"Unknown pipeline: {pipeline_id}", status_code=404)
             try:
                 body = await _read_json_object(request)
-                if unknown := sorted(set(body) - {"env", "step", "resume"}):
+                if unknown := body.keys() - {"env", "step", "resume"}:
                     raise ValueError(f"Unknown fields: {', '.join(unknown)}")
                 override_env, step, resume = (
                     _parse_api_env(body.get("env")),
@@ -893,7 +893,7 @@ class AppFactory:
                 return _api_error(f"Unknown pipeline: {pipeline_id}", status_code=404)
             try:
                 body = await _read_json_object(request)
-                if unknown := sorted(set(body) - {"unit"}):
+                if unknown := body.keys() - {"unit"}:
                     raise ValueError(f"Unknown fields: {', '.join(unknown)}")
                 unit = _parse_optional_str(body, "unit")
                 del body

@@ -571,7 +571,7 @@ def execute_run(
                 "run_dir": str(layout.run_dir),
                 **({"resume_from": resume_from} if resume_from is not None else {}),
                 **({"step": step} if step is not None else {}),
-                **({"env_keys": [*sorted(override_env)]} if override_env else {}),
+                **({"env_keys": [*override_env]} if override_env else {}),
             },
         )
 

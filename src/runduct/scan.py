@@ -208,7 +208,9 @@ def _build_steps(
 
     known = {name for name, _, _ in scanned}
     if unknown := raw_steps.keys() - known:
-        raise ValueError(f"pipeline.yaml references unknown steps: {sorted(unknown)}")
+        raise ValueError(
+            f"pipeline.yaml references unknown steps: {', '.join(unknown)}"
+        )
 
     # Pre-collect declared output ports to validate downstream input references.
     step_to_outputs = {
@@ -275,7 +277,7 @@ def _build_steps(
             )
         if missing := set(explicit_needs) - known:
             raise ValueError(
-                f"needs of step {name!r} references unknown steps: {sorted(missing)}"
+                f"needs of step {name!r} references unknown steps: {', '.join(missing)}"
             )
         # Consuming an artifact/stream implicitly adds a dependency (preserving order).
         return StepSpec(
@@ -307,7 +309,7 @@ def _build_steps(
         - consumed_streams
     ):
         raise ValueError(
-            f"stream pipeline has unconsumed output ports: {sorted(str(r) for r in unconsumed)}"
+            f"stream pipeline has unconsumed output ports: {', '.join(map(str, unconsumed))}"
         )
     return steps
 
@@ -317,14 +319,11 @@ def scan_pipeline(root: Path) -> PipelineSpec:
         raise FileNotFoundError(f"Pipeline directory not found: {resolved}")
 
     kind, name = parse_pipeline(resolved.name)
-    match sorted(
-        (
-            p
-            for p in resolved.iterdir()
-            if p.name.lower() in ("pipeline.yaml", "pipeline.yml") and p.is_file()
-        ),
-        key=lambda p: p.name,
-    ):
+    match [
+        p
+        for p in resolved.iterdir()
+        if p.name.lower() in ("pipeline.yaml", "pipeline.yml") and p.is_file()
+    ]:
         case []:
             config_path = None
         case [config_path]:
