@@ -1,2 +1,4 @@
+description: Unbounded loadavg heartbeat stream (probe -> alert -> sink)
 env:
-  - HEARTBEAT_INTERVAL
+  - HEARTBEAT_INTERVAL: "0.5"
+  - LOAD_THRESHOLD: "4.0"

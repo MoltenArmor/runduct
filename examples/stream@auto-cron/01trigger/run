@@ -1,49 +1,33 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-target="${TARGET_PIPELINE:?TARGET_PIPELINE must be set}"
-API_SOCK="/run/runduct-api/api.sock"
-payload="${PAYLOAD:-}"
-url="http://localhost/api/pipelines/${target}/run"
-
-if ! [ -S "${API_SOCK}" ]; then
-    echo "Runduct API socket is not available!" >&2
-    exit 1
-fi
+: "${TARGET_PIPELINE:?}" "${PAYLOAD:?}"
+[ -S /run/runduct-api/api.sock ] || { echo "Runduct API socket is not available!" >&2; exit 1; }
 
 while IFS= read -r tick; do
-    rc=0
-    resp="$(
-        curl -sS --unix-socket "${API_SOCK}" \
-            -X POST \
-            -H 'Content-Type: application/json' \
-            --data "${payload}" \
-            -w '\n%{http_code}' \
-            "${url}" 2>&1
-    )" || rc=$?
-
-    if [ "${rc}" -ne 0 ]; then
-        echo "[${tick}] curl failed (rc=${rc}): ${resp}" >&2
-        printf 'error: curl rc=%s\n' "${rc}" > "${RUNDUCT_NOTIFY}"
+    if ! resp="$(
+        curl -sS --unix-socket /run/runduct-api/api.sock \
+            -X POST -H 'Content-Type: application/json' \
+            --data "${PAYLOAD}" -w '\n%{http_code}' \
+            "http://localhost/api/pipelines/${TARGET_PIPELINE}/run" 2>&1
+    )"; then
+        echo "[${tick}] curl failed: ${resp}" >&2
+        printf 'error: curl failed @ %s\n' "${tick}" > "${RUNDUCT_NOTIFY}"
         continue
     fi
 
-    code="${resp##*$'\n'}"
-
-    body="${resp%$'\n'*}"
-
-    case "${code}" in
+    case "${resp##*$'\n'}" in
         202)
-            echo "[${tick}] triggered ${target}: ${body}"
+            echo "[${tick}] triggered ${TARGET_PIPELINE}: ${resp%$'\n'*}"
             printf 'last: 202 @ %s\n' "${tick}" > "${RUNDUCT_NOTIFY}"
             ;;
         409)
-            echo "[${tick}] skipped ${target} (concurrency busy): ${body}" >&2
+            echo "[${tick}] skipped ${TARGET_PIPELINE} (busy): ${resp%$'\n'*}" >&2
             printf 'last: 409 busy @ %s\n' "${tick}" > "${RUNDUCT_NOTIFY}"
             ;;
         *)
-            echo "[${tick}] unexpected HTTP ${code} for ${target}: ${body}" >&2
-            printf 'last: HTTP %s @ %s\n' "${code}" "${tick}" > "${RUNDUCT_NOTIFY}"
+            echo "[${tick}] HTTP ${resp##*$'\n'} for ${TARGET_PIPELINE}: ${resp%$'\n'*}" >&2
+            printf 'last: HTTP %s @ %s\n' "${resp##*$'\n'}" "${tick}" > "${RUNDUCT_NOTIFY}"
             ;;
     esac
 done

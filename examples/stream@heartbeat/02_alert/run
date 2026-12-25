@@ -3,19 +3,18 @@
 
 import json
 import os
-import signal
 import sys
 
-signal.signal(signal.SIGTERM, lambda *_: None)
-threshold = float(os.getenv("LOAD_THRESHOLD") or "4.0")
+threshold = float(os.environ["LOAD_THRESHOLD"])
 
 for line in sys.stdin:
     if not (raw := line.strip()):
         continue
-    record = json.loads(raw)
-    record["level"] = "WARN" if record["load1"] >= threshold else "OK"
+    rec = json.loads(raw)
     try:
-        sys.stdout.write(json.dumps(record) + "\n")
-        sys.stdout.flush()
+        print(
+            json.dumps({**rec, "level": "WARN" if rec["load1"] >= threshold else "OK"}),
+            flush=True,
+        )
     except BrokenPipeError:
         break

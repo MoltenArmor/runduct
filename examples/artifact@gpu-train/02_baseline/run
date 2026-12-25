@@ -3,12 +3,14 @@ import json
 import os
 from pathlib import Path
 
-val = json.loads(
-    Path(os.environ["RUNDUCT_IN_VALSET"])
-    .joinpath("samples.json")
-    .read_text(encoding="utf-8")
+score = sum(
+    json.loads(
+        (Path(os.environ["RUNDUCT_IN_VALSET"]) / "samples.json").read_text(
+            encoding="utf-8"
+        )
+    )
 )
-Path(os.environ["RUNDUCT_OUT_METRICS"]).joinpath("base.json").write_text(
-    json.dumps({"baseline_score": sum(val)}), encoding="utf-8"
+(Path(os.environ["RUNDUCT_OUT_METRICS"]) / "base.json").write_text(
+    json.dumps({"baseline_score": score}), encoding="utf-8"
 )
-print(f"baseline={sum(val)}")
+print(f"baseline={score}")

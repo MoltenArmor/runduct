@@ -1,26 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cached="${RUNDUCT_CACHE_DIR}/repo"
+: "${GIT_REPO:?}"
+cache="${RUNDUCT_CACHE_DIR}/repo"
 
 while IFS= read -r sha; do
     echo "Pulling ${GIT_REPO} @ ${sha:0:8}" >&2
-    if [ -d "${cached}/.git" ]; then
-        git -C "${cached}" remote set-url origin "${GIT_REPO}"
-        git -C "${cached}" fetch --prune origin >&2
+    if [ -d "${cache}/.git" ]; then
+        git -C "${cache}" remote set-url origin "${GIT_REPO}"
+        git -C "${cache}" fetch --prune origin >&2
     else
-        rm -rf "${cached}"
-        git clone -- "${GIT_REPO}" "${cached}" >&2
+        rm -rf "${cache}"
+        git clone -- "${GIT_REPO}" "${cache}" >&2
     fi
 
-    if ! git -C "${cached}" rev-parse --verify --quiet "${sha}^{commit}" > /dev/null; then
-        git -C "${cached}" fetch --prune origin "${sha}" >&2
-    fi
-    git -C "${cached}" checkout --force --detach "${sha}" >&2
-    git -C "${cached}" clean -fdx >&2
+    git -C "${cache}" rev-parse --verify --quiet "${sha}^{commit}" > /dev/null \
+        || git -C "${cache}" fetch --prune origin "${sha}" >&2
+    git -C "${cache}" checkout --force --detach "${sha}" >&2
+    git -C "${cache}" clean -fdx >&2
 
-    dest="${RUNDUCT_WORK_DIR}/${sha}"
-    rm -rf "${dest}"
-    cp -a "${cached}" "${dest}"
-    printf '%s\t%s\n' "${sha}" "${dest}"
+    rm -rf "${RUNDUCT_WORK_DIR:?}/${sha}"
+    cp -a "${cache}" "${RUNDUCT_WORK_DIR}/${sha}"
+    printf '%s\t%s\n' "${sha}" "${RUNDUCT_WORK_DIR}/${sha}"
 done

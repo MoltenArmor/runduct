@@ -2,5 +2,4 @@ description: Periodic scheduler that wakes another pipeline via runduct-api UDS
 env:
   - TARGET_PIPELINE: simple@hello-linear
   - INTERVAL: "60"
-  - API_SOCK: /run/runduct-api/api.sock
   - PAYLOAD: "{}"
