@@ -26,7 +26,12 @@ from runduct.scan import (
     scan_pipeline,
     scan_pipelines,
 )
-from runduct.state import load_runs, prune_runs, resolve_state_root
+from runduct.state import (
+    ConcurrencyLimitError,
+    load_runs,
+    prune_runs,
+    resolve_state_root,
+)
 
 
 def _assert_env_key(key: str) -> str:
@@ -105,8 +110,8 @@ def _format_pipeline(spec: PipelineSpec) -> str:
             "steps    :",
             *(
                 f"  - {s.name:<22} needs=[{', '.join(s.needs)}]"
-                f"{f' in={{{', '.join(f'{k}<-{v}' for k, v in s.inputs.items())}}}' if s.inputs else ''}"
-                f"{f' out=[{', '.join(s.outputs)}]' if s.outputs else ''}"
+                f"{f' in={{{", ".join(f"{k}<-{v}" for k, v in s.inputs.items())}}}' if s.inputs else ''}"
+                f"{f' out=[{", ".join(s.outputs)}]' if s.outputs else ''}"
                 f"{f' timeout={s.timeout}s' if s.timeout is not None else ''}"
                 f"{f' retries={s.retries}' if s.retries else ''}"
                 for s in spec.steps
@@ -198,125 +203,136 @@ def main() -> None:
     args = parser.parse_args()
     del parser, sub, s
 
-    match args.command:
-        case "list":
-            specs = scan_pipelines(Path(args.root))
-            if args.json:
-                _write_json([s.to_json() for s in specs])
-            else:
-                print(_format_pipelines(specs))
-
-        case "inspect":
-            spec = scan_pipeline(Path(args.pipeline_dir))
-            if args.json:
-                _write_json(spec.to_json())
-            else:
-                print(_format_pipeline(spec))
-
-        case "run":
-            spec = scan_pipeline(Path(args.pipeline_dir))
-            resume, step = (
-                _resolve_override_str(args.resume, "RUNDUCT_OVERRIDE_RESUME"),
-                _resolve_override_str(args.step, "RUNDUCT_OVERRIDE_STEP"),
-            )
-            tmp = {
-                **_parse_override_env_json(os.getenv("RUNDUCT_OVERRIDE_ENV")),
-                **_parse_cli_env(args.env),
-            }
-            override_env = tmp if tmp else None
-            del tmp
-
-            match spec.kind:
-                case PipelineKind.SIMPLE:
-                    if resume is not None:
-                        raise ValueError("simple pipelines do not support --resume")
-                    status = run_simple(
-                        spec,
-                        json_stream=args.json,
-                        capture=not args.no_capture,
-                        step=step,
-                        override_env=override_env,
-                    ).status
-                case PipelineKind.ARTIFACT:
-                    status = run_artifact(
-                        spec,
-                        json_stream=args.json,
-                        capture=not args.no_capture,
-                        resume_from=resume,
-                        step=step,
-                        override_env=override_env,
-                    ).status
-                case PipelineKind.STREAM:
-                    if resume is not None:
-                        raise ValueError("stream pipelines do not support --resume")
-                    if step is not None:
-                        raise ValueError("stream pipelines do not support --step")
-                    status = run_stream(
-                        spec,
-                        json_stream=args.json,
-                        capture=not args.no_capture,
-                        override_env=override_env,
-                    ).status
-            if status is not RunStatus.SUCCEEDED:
-                sys.exit(1)
-
-        case "runs":
-            kind, name = parse_pipeline(
-                p.resolve().name
-                if (p := Path(args.pipeline_dir).expanduser()).is_dir()
-                else args.pipeline_dir
-            )
-            summaries = load_runs(pipeline_id := f"{kind}@{name}")
-            del kind, name
-            if args.json:
-                _write_json([r.to_json() for r in summaries])
-            else:
-                print(_format_runs(pipeline_id, summaries))
-
-        case "prune":
-            if (p := Path(args.pipeline_dir).expanduser()).is_dir():
-                if args.keep is None:
-                    spec = scan_pipeline(p)
-                    if spec.history is None:
-                        raise ValueError(
-                            f"Specify --keep N (or set 'history' in pipeline.yaml) for {spec.id}"
-                        )
-                    pipeline_id, keep = spec.id, spec.history
-                    del spec
+    try:
+        match args.command:
+            case "list":
+                specs = scan_pipelines(Path(args.root))
+                if args.json:
+                    _write_json([s.to_json() for s in specs])
                 else:
-                    kind, name = parse_pipeline(p.resolve().name)
+                    print(_format_pipelines(specs))
+
+            case "inspect":
+                spec = scan_pipeline(Path(args.pipeline_dir))
+                if args.json:
+                    _write_json(spec.to_json())
+                else:
+                    print(_format_pipeline(spec))
+
+            case "run":
+                spec = scan_pipeline(Path(args.pipeline_dir))
+                resume, step = (
+                    _resolve_override_str(args.resume, "RUNDUCT_OVERRIDE_RESUME"),
+                    _resolve_override_str(args.step, "RUNDUCT_OVERRIDE_STEP"),
+                )
+                tmp = {
+                    **_parse_override_env_json(os.getenv("RUNDUCT_OVERRIDE_ENV")),
+                    **_parse_cli_env(args.env),
+                }
+                override_env = tmp if tmp else None
+                del tmp
+
+                match spec.kind:
+                    case PipelineKind.SIMPLE:
+                        if resume is not None:
+                            raise ValueError("simple pipelines do not support --resume")
+                        status = run_simple(
+                            spec,
+                            json_stream=args.json,
+                            capture=not args.no_capture,
+                            step=step,
+                            override_env=override_env,
+                        ).status
+                    case PipelineKind.ARTIFACT:
+                        status = run_artifact(
+                            spec,
+                            json_stream=args.json,
+                            capture=not args.no_capture,
+                            resume_from=resume,
+                            step=step,
+                            override_env=override_env,
+                        ).status
+                    case PipelineKind.STREAM:
+                        if resume is not None:
+                            raise ValueError("stream pipelines do not support --resume")
+                        if step is not None:
+                            raise ValueError("stream pipelines do not support --step")
+                        status = run_stream(
+                            spec,
+                            json_stream=args.json,
+                            capture=not args.no_capture,
+                            override_env=override_env,
+                        ).status
+                if status is not RunStatus.SUCCEEDED:
+                    sys.exit(1)
+
+            case "runs":
+                kind, name = parse_pipeline(
+                    p.resolve().name
+                    if (p := Path(args.pipeline_dir).expanduser()).is_dir()
+                    else args.pipeline_dir
+                )
+                summaries = load_runs(pipeline_id := f"{kind}@{name}")
+                del kind, name
+                if args.json:
+                    _write_json([r.to_json() for r in summaries])
+                else:
+                    print(_format_runs(pipeline_id, summaries))
+
+            case "prune":
+                if (p := Path(args.pipeline_dir).expanduser()).is_dir():
+                    if args.keep is None:
+                        spec = scan_pipeline(p)
+                        if spec.history is None:
+                            raise ValueError(
+                                f"Specify --keep N (or set 'history' in pipeline.yaml) for {spec.id}"
+                            )
+                        pipeline_id, keep = spec.id, spec.history
+                        del spec
+                    else:
+                        kind, name = parse_pipeline(p.resolve().name)
+                        pipeline_id, keep = f"{kind}@{name}", args.keep
+                        del kind, name
+                else:
+                    kind, name = parse_pipeline(args.pipeline_dir)
+                    if args.keep is None:
+                        raise ValueError(
+                            "--keep N is required when pruning by pipeline ID"
+                        )
                     pipeline_id, keep = f"{kind}@{name}", args.keep
                     del kind, name
-            else:
-                kind, name = parse_pipeline(args.pipeline_dir)
-                if args.keep is None:
-                    raise ValueError("--keep N is required when pruning by pipeline ID")
-                pipeline_id, keep = f"{kind}@{name}", args.keep
-                del kind, name
-            del p
+                del p
 
-            removed = prune_runs(pipeline_id, keep)
-            remaining = len(load_runs(pipeline_id))
-            if args.json:
-                _write_json(
-                    {
-                        "pipeline_id": pipeline_id,
-                        "keep": keep,
-                        "removed": [*removed],
-                        "remaining": remaining,
-                    }
-                )
-            elif removed:
-                print(
-                    "\n".join(
-                        (
-                            *removed,
-                            f"Pruned {len(removed)} run(s) for {pipeline_id} ({remaining} remaining)",
+                removed = prune_runs(pipeline_id, keep)
+                remaining = len(load_runs(pipeline_id))
+                if args.json:
+                    _write_json(
+                        {
+                            "pipeline_id": pipeline_id,
+                            "keep": keep,
+                            "removed": [*removed],
+                            "remaining": remaining,
+                        }
+                    )
+                elif removed:
+                    print(
+                        "\n".join(
+                            (
+                                *removed,
+                                f"Pruned {len(removed)} run(s) for {pipeline_id} ({remaining} remaining)",
+                            )
                         )
                     )
-                )
-            else:
-                print(f"Nothing to prune for {pipeline_id} ({remaining} remaining)")
+                else:
+                    print(f"Nothing to prune for {pipeline_id} ({remaining} remaining)")
+
+    except ConcurrencyLimitError as exc:
+        sys.stderr.write(f"runduct: error: {exc}\n")
+        sys.exit(os.EX_TEMPFAIL)
+
+    except (ValueError, TypeError, FileNotFoundError, PermissionError) as exc:
+        sys.stderr.write(f"runduct: error: {exc}\n")
+        sys.exit(2)
 
 
 if __name__ == "__main__":

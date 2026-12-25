@@ -183,6 +183,11 @@ runduct prune <pipeline_dir | type@name> [--keep N] [--json]
   - Defaults `--keep` to `pipeline.yaml` `history` when passed a pipeline directory.
   - `--keep 0` removes all finished runs (works for deleted pipelines too).
   - Always preserves live runs (`.lock`) and upstream runs referenced by kept `--resume` symlinks.
+- **Exit codes**:
+  - `0`: succeeded.
+  - `1`: pipeline run started and failed (step error or timeout).
+  - `2`: invalid CLI usage, config/YAML error, missing entrypoint, or permission error.
+  - `75` (`EX_TEMPFAIL`): rejected because `concurrency` limit is reached.
 
 ## State & Cache
 
@@ -232,14 +237,15 @@ runduct prune <pipeline_dir | type@name> [--keep N] [--json]
 Templates in `systemd/` delegate sandboxing to systemd under a dedicated static user (`User=runduct` via `systemd/userdb/`):
 
 - `runduct@.service`: `Type=oneshot` + `NotifyAccess=main` for `simple` / `artifact`.
-- `runduct-stream@.service`: `Type=notify` for `stream`.
+- `runduct-stream@.service`: `Type=notify` + `Restart=on-failure` (`RestartPreventExitStatus=2 75`) for `stream`.
 - `runduct-run-.service.d/`: shared sandbox drop-in for WebUI transient units (`User=runduct`, `ProtectHome=yes`, `ProtectSystem=strict`, `InaccessiblePaths=-/run/runduct-api`, `KillMode=mixed`).
+- `runduct-run-stream-.service.d/`: default auto-restart drop-in for WebUI `stream` transient units (`Restart=on-failure`, `RestartSec=5s`, `RestartPreventExitStatus=2 75`; override per pipeline with `Restart=no` if needed).
 
 ```bash
 cp -a systemd/userdb/. /etc/userdb/
 systemctl enable --now systemd-userdbd.service
 cp systemd/runduct@.service systemd/runduct-stream@.service /etc/systemd/system/
-cp -a systemd/runduct-run-.service.d /etc/systemd/system/
+cp -a systemd/runduct-run-.service.d systemd/runduct-run-stream-.service.d /etc/systemd/system/
 # Edit /<path-to>/runduct and /<path-to>/pipelines in the templates
 systemctl daemon-reload
 systemctl start runduct@artifact@gpu-train.service
@@ -257,11 +263,14 @@ systemctl start runduct@artifact@gpu-train.service
 
 ### Systemd Credentials for Steps
 
-`CREDENTIALS_DIRECTORY` is forwarded to every step automatically (in `BASE_ENV_KEYS`), allowing steps to read secrets as plain POSIX files without passing them through `pipeline.yaml`, `spec.json`, `events.jsonl`, or `/proc/*/environ`:
+`CREDENTIALS_DIRECTORY` is forwarded to every step automatically (in `BASE_ENV_KEYS`). systemd exposes each credential as a `0400` read-only file owned by the service user, so steps can consume secrets directly as POSIX files without passing them through `pipeline.yaml`, `spec.json`, `events.jsonl`, or `/proc/*/environ`—a natural fit for tools like Ansible (`0400` satisfies OpenSSH key checks, and non-executable vault password files work out of the box):
 
 ```bash
 TOKEN=$(cat "$CREDENTIALS_DIRECTORY/api-token")
 ssh -i "$CREDENTIALS_DIRECTORY/deploy-key" user@host ...
+ansible-playbook site.yml \
+  --private-key "$CREDENTIALS_DIRECTORY/deploy-key" \
+  --vault-password-file "$CREDENTIALS_DIRECTORY/vault-pass"
 ```
 
 - **Host deployment** (per-pipeline isolation out of the box):
@@ -309,7 +318,7 @@ Exposes two zero-arg ASGI factories (`runduct_web.app:AppFactory.create_web` for
 ```bash
 pip install -e ./src/web
 cp systemd/runduct-web.{socket,service} systemd/runduct-api.{socket,service} /etc/systemd/system/
-cp -a systemd/runduct-run-.service.d /etc/systemd/system/
+cp -a systemd/runduct-run-.service.d systemd/runduct-run-stream-.service.d /etc/systemd/system/
 # Edit /<path-to>/uvicorn, /<path-to>/runduct, /<path-to>/pipelines
 systemctl daemon-reload
 systemctl enable --now runduct-web.socket runduct-api.socket
@@ -385,8 +394,8 @@ Build an immutable read-only EROFS DDI container (`runduct` + `runduct-web` + de
 
 ```bash
 mkosi build
-# Optional composable tool profiles (git, uv, make, mkosi):
-# mkosi --profile=git,uv,make,mkosi build
+# Optional composable tool profiles (git, uv, make, mkosi, ansible):
+# mkosi --profile=git,uv,make,mkosi,ansible build
 importctl -m import-raw --read-only ./mkosi.output/runduct_0.1.0.raw runduct
 cp systemd/runduct.nspawn /etc/systemd/nspawn/runduct.nspawn
 # Edit /<path-to>/pipelines in /etc/systemd/nspawn/runduct.nspawn
@@ -401,6 +410,7 @@ machinectl enable --now runduct
   - `uv`: standalone `uv` / `uvx` in `/usr/local/bin`.
   - `make`: GNU Make.
   - `mkosi`: `mkosi` + distro package manager & disk tools for ToolsTree/image builds (point `WorkspaceDirectory` / `CacheDirectory` to `$XDG_CACHE_HOME` so builds use disk instead of `/var` tmpfs).
+  - `ansible`: `ansible-core` + `rsync` + `sshpass` + SSH client (set `ANSIBLE_LOCAL_TEMP="$RUNDUCT_WORK_DIR/.ansible-tmp"` and `ANSIBLE_HOME="$RUNDUCT_CACHE_DIR/.ansible"` under `ProtectHome=yes`).
 - **Storage & user isolation**:
   - Runs with `PrivateUsers=pick` and `Volatile=state` (immutable read-only EROFS `/` + writable `/var` tmpfs).
   - Pipelines are mounted read-only at `/pipelines`.

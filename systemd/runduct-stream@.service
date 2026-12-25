@@ -21,6 +21,8 @@ User=runduct
 ExecStart=/<path-to>/runduct run --no-capture /<path-to>/pipelines/%i
 Restart=on-failure
 RestartSec=5s
+# Exit 2 = invalid usage/config; 75 (EX_TEMPFAIL) = concurrency limit reached
+RestartPreventExitStatus=2 75
 
 # Isolated per-pipeline persistent state/cache
 StateDirectory=runduct/%i

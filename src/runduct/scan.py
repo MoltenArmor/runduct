@@ -96,9 +96,12 @@ def _assert_port(step: str, role: str, name: str) -> str:
 def load_yaml(path: Path) -> PipelineYamlConf:
     import yaml
 
-    with open(path, encoding="utf-8") as fp:
-        if (raw := yaml.safe_load(fp)) is None:
-            return {}
+    try:
+        with open(path, encoding="utf-8") as fp:
+            if (raw := yaml.safe_load(fp)) is None:
+                return {}
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid YAML in {path}: {exc}") from exc
     if not isinstance(raw, dict):
         raise TypeError(f"Top-level config must be a mapping: {path}")
     return cast(PipelineYamlConf, cast(object, raw))
