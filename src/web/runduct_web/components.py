@@ -84,13 +84,13 @@ def _format_duration(duration: float) -> str:
     mins, secs = divmod(rem, 60)
     if hours:
         return (
-            f"{hours} Hour {mins} Min {secs} Sec"
+            f"{hours}h{mins}m{secs}s"
             if secs
-            else (f"{hours} Hour {mins} Min" if mins else f"{hours} Hour")
+            else (f"{hours}h{mins}m" if mins else f"{hours}h")
         )
     if mins:
-        return f"{mins} Min {secs} Sec" if secs else f"{mins} Min"
-    return f"{secs} Sec"
+        return f"{mins}m{secs}s" if secs else f"{mins}m"
+    return f"{secs}s"
 
 
 def _run_button_cls(status: str, *, selected: bool = False) -> type[Button]:
@@ -760,7 +760,7 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
         ]
         if runs:
             run_id_to_duration = {
-                r.run_id: d for r in runs[:9] if (d := r.resolve_duration()) is not None
+                r.run_id: d for r in runs[:8] if (d := r.resolve_duration()) is not None
             }
             children.append(
                 Grid(
@@ -777,10 +777,10 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                             hx_swap="outerHTML",
                             hx_sync="body:replace",
                         )
-                        for r in runs[:9]
+                        for r in runs[:8]
                     ),
                     style={
-                        "grid-template-columns": "repeat(auto-fill, minmax(min(24rem, 100%), 1fr))",
+                        "grid-template-columns": "repeat(auto-fill, minmax(min(17.5rem, 100%), 1fr))",
                         "gap": "0.6rem",
                     },
                     attrs={"focusgroup": "toolbar inline wrap"},
