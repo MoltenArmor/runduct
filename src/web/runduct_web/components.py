@@ -82,9 +82,13 @@ def _format_timeout(timeout: float) -> str:
     return f"{int(timeout)}s" if timeout.is_integer() else f"{timeout}s"
 
 
-def _format_duration(duration: float) -> str:
+def _format_duration(duration: float, *, coarse: bool = False) -> str:
     hours, rem = divmod(max(round(duration), 0), 3600)
     mins, secs = divmod(rem, 60)
+    if coarse:
+        if hours:
+            return f"{hours} hr {mins} min" if mins else f"{hours} hr"
+        return f"{mins} min" if mins else f"{secs} sec"
     if hours:
         return (
             f"{hours}h{mins}m{secs}s"
@@ -649,9 +653,9 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
         pid, sname = _url_id(self.attrs["pipeline_id"]), _url_id(step.name)
 
         if status is not None and notification:
-            label = f"{step.name} ({status}: {notification})"
+            label = f"{step.name} ({status.upper()}: {notification})"
         elif status is not None:
-            label = f"{step.name} ({status})"
+            label = f"{step.name} ({status.upper()})"
         elif notification:
             label = f"{step.name} ({notification})"
         else:
@@ -768,16 +772,16 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
         ]
         if runs:
             run_id_to_duration = {
-                r.run_id: d for r in runs[:8] if (d := r.resolve_duration()) is not None
+                r.run_id: d for r in runs[:9] if (d := r.resolve_duration()) is not None
             }
             children.append(
-                div(
+                Grid(
                     *(
                         _status_button_cls(r.status, selected=(r.run_id == run_id))(
                             (
-                                f"{r.run_id} [{r.status} · {_format_duration(d)}]"
+                                f"{r.run_id} [{r.status.upper()} · {_format_duration(d, coarse=True)}]"
                                 if (d := run_id_to_duration.get(r.run_id)) is not None
-                                else f"{r.run_id} [{r.status}]"
+                                else f"{r.run_id} [{r.status.upper()}]"
                             ),
                             classes=["small"],
                             hx_get=f"/pipelines/{pid}{_qs(run_id=None if r.run_id == run_id else r.run_id)}",
@@ -785,9 +789,12 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                             hx_swap="outerHTML",
                             hx_sync="body:replace",
                         )
-                        for r in runs[:8]
+                        for r in runs[:9]
                     ),
-                    classes=["cluster", "small"],
+                    style={
+                        "grid-template-columns": "repeat(auto-fill, minmax(min(24rem, 100%), 1fr))",
+                        "gap": "0.6rem",
+                    },
                     attrs={"focusgroup": "toolbar inline wrap"},
                 )
             )
