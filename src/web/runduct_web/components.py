@@ -82,22 +82,18 @@ def _format_timeout(timeout: float) -> str:
     return f"{int(timeout)}s" if timeout.is_integer() else f"{timeout}s"
 
 
-def _format_duration(duration: float, *, coarse: bool = False) -> str:
+def _format_duration(duration: float) -> str:
     hours, rem = divmod(max(round(duration), 0), 3600)
     mins, secs = divmod(rem, 60)
-    if coarse:
-        if hours:
-            return f"{hours} hr {mins} min" if mins else f"{hours} hr"
-        return f"{mins} min" if mins else f"{secs} sec"
     if hours:
         return (
-            f"{hours}h{mins}m{secs}s"
+            f"{hours} Hour {mins} Min {secs} Sec"
             if secs
-            else (f"{hours}h{mins}m" if mins else f"{hours}h")
+            else (f"{hours} Hour {mins} Min" if mins else f"{hours} Hour")
         )
     if mins:
-        return f"{mins}m{secs}s" if secs else f"{mins}m"
-    return f"{secs}s"
+        return f"{mins} Min {secs} Sec" if secs else f"{mins} Min"
+    return f"{secs} Sec"
 
 
 def _status_button_cls(status: str | None, *, selected: bool = False) -> type[Button]:
@@ -779,7 +775,7 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                     *(
                         _status_button_cls(r.status, selected=(r.run_id == run_id))(
                             (
-                                f"{r.run_id} [{r.status.upper()} · {_format_duration(d, coarse=True)}]"
+                                f"{r.run_id} [{r.status.upper()} · {_format_duration(d)}]"
                                 if (d := run_id_to_duration.get(r.run_id)) is not None
                                 else f"{r.run_id} [{r.status.upper()}]"
                             ),
