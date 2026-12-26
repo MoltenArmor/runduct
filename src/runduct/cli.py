@@ -77,14 +77,6 @@ def _parse_cli_env(items: Sequence[str] | None) -> Mapping[str, str]:
     return env
 
 
-def _resolve_override_str(cli_val: str | None, env_name: str) -> str | None:
-    if cli_val is not None:
-        return cli_val
-    if (raw := os.getenv(env_name)) is not None and (v := raw.strip()):
-        return v
-    return None
-
-
 def _write_json(data: JSON) -> None:
     sys.stdout.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
@@ -287,10 +279,6 @@ def main() -> None:
 
             case "run":
                 spec = scan_pipeline(Path(args.pipeline_dir))
-                resume, step = (
-                    _resolve_override_str(args.resume, "RUNDUCT_OVERRIDE_RESUME"),
-                    _resolve_override_str(args.step, "RUNDUCT_OVERRIDE_STEP"),
-                )
                 override_env = {
                     **_parse_override_env_json(os.getenv("RUNDUCT_OVERRIDE_ENV")),
                     **_parse_cli_env(args.env),
@@ -298,13 +286,13 @@ def main() -> None:
 
                 match spec.kind:
                     case PipelineKind.SIMPLE:
-                        if resume is not None:
+                        if args.resume is not None:
                             raise ValueError("simple pipelines do not support --resume")
                         status = run_simple(
                             spec,
                             json_stream=args.json,
                             capture=not args.no_capture,
-                            step=step,
+                            step=args.step,
                             override_env=override_env,
                         ).status
                     case PipelineKind.ARTIFACT:
@@ -312,14 +300,14 @@ def main() -> None:
                             spec,
                             json_stream=args.json,
                             capture=not args.no_capture,
-                            resume_from=resume,
-                            step=step,
+                            resume_from=args.resume,
+                            step=args.step,
                             override_env=override_env,
                         ).status
                     case PipelineKind.STREAM:
-                        if resume is not None:
+                        if args.resume is not None:
                             raise ValueError("stream pipelines do not support --resume")
-                        if step is not None:
+                        if args.step is not None:
                             raise ValueError("stream pipelines do not support --step")
                         status = run_stream(
                             spec,

@@ -154,8 +154,6 @@ Variables are assembled in increasing precedence:
 | :--- | :--- |
 | `RUNDUCT_STATE` | Override state root (highest precedence; holds `runs/`). |
 | `RUNDUCT_CACHE` | Override cache root (highest precedence; holds `RUNDUCT_CACHE_DIR`). |
-| `RUNDUCT_OVERRIDE_RESUME` | Default for `runduct run --resume` (CLI flag wins). |
-| `RUNDUCT_OVERRIDE_STEP` | Default for `runduct run --step` (CLI flag wins). |
 | `RUNDUCT_OVERRIDE_ENV` | JSON object (`{"KEY": "VALUE"}`) merged before CLI `--env`. |
 
 ## CLI

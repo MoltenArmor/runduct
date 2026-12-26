@@ -655,9 +655,9 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
         pid, sname = _url_id(self.attrs["pipeline_id"]), _url_id(step.name)
 
         if status is not None and notification:
-            label = f"{step.name} ({status.upper()}: {notification})"
+            label = f"{step.name} ({status}: {notification})"
         elif status is not None:
-            label = f"{step.name} ({status.upper()})"
+            label = f"{step.name} ({status})"
         elif notification:
             label = f"{step.name} ({notification})"
         else:
@@ -767,9 +767,9 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                     *(
                         _run_button_cls(r.status, selected=(r.run_id == run_id))(
                             (
-                                f"{r.run_id} [{r.status.upper()} · {_format_duration(d)}]"
+                                f"{r.run_id} [{r.status} · {_format_duration(d)}]"
                                 if (d := run_id_to_duration.get(r.run_id)) is not None
-                                else f"{r.run_id} [{r.status.upper()}]"
+                                else f"{r.run_id} [{r.status}]"
                             ),
                             classes=["small"],
                             hx_get=f"/pipelines/{pid}{_qs(run_id=None if r.run_id == run_id else r.run_id)}",
