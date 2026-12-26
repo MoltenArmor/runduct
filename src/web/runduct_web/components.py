@@ -170,12 +170,12 @@ class UnitListAttrs(Attrs):
 
 def _format_unit_badge(pipeline: PipelineView, units: UnitSnapshot) -> str:
     if units.error is not None:
-        return "unknown"
+        return "UNKNOWN"
     if not (n := len(units.for_pipeline(pipeline.id))):
-        return "idle"
+        return "IDLE"
     if pipeline.concurrency is not None:
-        return f"{n}/{pipeline.concurrency} running"
-    return f"{n} running"
+        return f"{n}/{pipeline.concurrency} RUN"
+    return f"{n} RUN"
 
 
 class UnitList(Component[NoChildren, UnitListAttrs]):
@@ -655,9 +655,9 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
         pid, sname = _url_id(self.attrs["pipeline_id"]), _url_id(step.name)
 
         if status is not None and notification:
-            label = f"{step.name} ({status}: {notification})"
+            label = f"{step.name} ({status.upper()}: {notification})"
         elif status is not None:
-            label = f"{step.name} ({status})"
+            label = f"{step.name} ({status.upper()})"
         elif notification:
             label = f"{step.name} ({notification})"
         else:
@@ -767,9 +767,9 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                     *(
                         _run_button_cls(r.status, selected=(r.run_id == run_id))(
                             (
-                                f"{r.run_id} [{r.status} · {_format_duration(d)}]"
+                                f"{r.run_id} [{r.status.upper()} · {_format_duration(d)}]"
                                 if (d := run_id_to_duration.get(r.run_id)) is not None
-                                else f"{r.run_id} [{r.status}]"
+                                else f"{r.run_id} [{r.status.upper()}]"
                             ),
                             classes=["small"],
                             hx_get=f"/pipelines/{pid}{_qs(run_id=None if r.run_id == run_id else r.run_id)}",
@@ -1289,7 +1289,10 @@ class Page(ComponentStrict[AnyChildren, AnyChildren, PageAttrs]):
                     Stack(
                         H1("runduct"),
                         WithSidebar(
-                            Sidebar(self.children[0]),
+                            Sidebar(
+                                self.children[0],
+                                style={"flex-basis": "20rem"},
+                            ),
                             self.children[1],
                         ),
                     ),
