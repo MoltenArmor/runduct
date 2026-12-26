@@ -82,6 +82,20 @@ def _format_timeout(timeout: float) -> str:
     return f"{int(timeout)}s" if timeout.is_integer() else f"{timeout}s"
 
 
+def _format_duration(duration: float) -> str:
+    hours, rem = divmod(max(round(duration), 0), 3600)
+    mins, secs = divmod(rem, 60)
+    if hours:
+        return (
+            f"{hours}h{mins}m{secs}s"
+            if secs
+            else (f"{hours}h{mins}m" if mins else f"{hours}h")
+        )
+    if mins:
+        return f"{mins}m{secs}s" if secs else f"{mins}m"
+    return f"{secs}s"
+
+
 def _status_button_cls(status: str | None, *, selected: bool = False) -> type[Button]:
     if selected:
         return ButtonSecondary
@@ -230,6 +244,7 @@ class PipelineHeader(Component[NoChildren, PipelineHeaderAttrs]):
                     hx_sync="body:replace",
                 ),
                 classes=["small"],
+                attrs={"focusgroup": "toolbar inline wrap"},
             ),
             id="pipeline-header",
             classes=["cluster", "justify-space-between", "align-center"],
@@ -466,14 +481,14 @@ class EnvPanel(Component[NoChildren, EnvPanelAttrs]):
         )
 
 
-class PopoverDialogAttrs(Attrs):
+class ModalDialogAttrs(Attrs):
     dialog_id: str
     title: str
     style: NotRequired[CSSProperties]
 
 
-class PopoverDialog(Component[AnyChildren, PopoverDialogAttrs]):
-    """Shared native HTML popover dialog chrome (header + close button + body)."""
+class ModalDialog(Component[AnyChildren, ModalDialogAttrs]):
+    """Shared native HTML modal dialog chrome (header + close button + body)."""
 
     @override
     def render(self) -> dialog:
@@ -485,8 +500,10 @@ class PopoverDialog(Component[AnyChildren, PopoverDialogAttrs]):
                         "Close",
                         type="button",
                         classes=["small"],
-                        popovertarget=self.attrs["dialog_id"],
-                        popovertargetaction="hide",
+                        attrs={
+                            "commandfor": self.attrs["dialog_id"],
+                            "command": "close",
+                        },
                     ),
                     classes=["cluster", "justify-space-between", "align-center"],
                 ),
@@ -494,7 +511,7 @@ class PopoverDialog(Component[AnyChildren, PopoverDialogAttrs]):
                 classes=["small"],
             ),
             id=self.attrs["dialog_id"],
-            attrs={"popover": "auto"},
+            attrs={"closedby": "any"},
             classes=["box"],
             style=(
                 {"margin": "auto", **extra}
@@ -554,11 +571,11 @@ class StepConfContent(Component[NoChildren, StepConfContentAttrs]):
 
 
 class StepConfDialog(Component[NoChildren, Attrs]):
-    """Native HTML popover dialog displaying a step's resolved configuration."""
+    """Native HTML modal dialog displaying a step's resolved configuration."""
 
     @override
-    def render(self) -> PopoverDialog:
-        return PopoverDialog(
+    def render(self) -> ModalDialog:
+        return ModalDialog(
             div(Loading(), id="step-conf-body"),
             dialog_id="step-conf-dialog",
             title="Step Config",
@@ -592,11 +609,11 @@ class PipelineTopoContent(Component[NoChildren, PipelineTopoContentAttrs]):
 
 
 class PipelineTopoDialog(Component[NoChildren, Attrs]):
-    """Native HTML popover dialog displaying a pipeline's static ASCII topology."""
+    """Native HTML modal dialog displaying a pipeline's static ASCII topology."""
 
     @override
-    def render(self) -> PopoverDialog:
-        return PopoverDialog(
+    def render(self) -> ModalDialog:
+        return ModalDialog(
             div(Loading(), id="pipeline-topo-body"),
             dialog_id="pipeline-topo-dialog",
             title="Pipeline Topology",
@@ -653,8 +670,10 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
                 "Conf",
                 type="button",
                 classes=["small"],
-                popovertarget="step-conf-dialog",
-                popovertargetaction="show",
+                attrs={
+                    "commandfor": "step-conf-dialog",
+                    "command": "show-modal",
+                },
                 hx_get=f"/pipelines/{pid}/steps/{sname}/conf",
                 hx_target="#step-conf-body",
                 hx_swap="innerHTML",
@@ -736,8 +755,10 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                     "Topology",
                     type="button",
                     classes=["small"],
-                    popovertarget="pipeline-topo-dialog",
-                    popovertargetaction="show",
+                    attrs={
+                        "commandfor": "pipeline-topo-dialog",
+                        "command": "show-modal",
+                    },
                     hx_get=f"/pipelines/{pid}/topology",
                     hx_target="#pipeline-topo-body",
                     hx_swap="innerHTML",
@@ -750,7 +771,11 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                 div(
                     *(
                         _status_button_cls(r.status, selected=(r.run_id == run_id))(
-                            f"{r.run_id} [{r.status}]",
+                            (
+                                f"{r.run_id} [{r.status} · {_format_duration(r.duration)}]"
+                                if r.duration is not None
+                                else f"{r.run_id} [{r.status}]"
+                            ),
                             classes=["small"],
                             hx_get=f"/pipelines/{pid}{_qs(run_id=None if r.run_id == run_id else r.run_id)}",
                             hx_target="#main",
@@ -760,6 +785,7 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                         for r in runs[:8]
                     ),
                     classes=["cluster", "small"],
+                    attrs={"focusgroup": "toolbar inline wrap"},
                 )
             )
             if (
@@ -768,26 +794,51 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                     selected_run := next((r for r in runs if r.run_id == run_id), None)
                 )
                 is not None
-                and (resume_from := selected_run.resume_from) is not None
             ):
-                children.append(
-                    div(
-                        Paragraph("Resumed from:"),
-                        (
-                            Button(
-                                resume_from,
-                                classes=["small"],
-                                hx_get=f"/pipelines/{pid}{_qs(run_id=resume_from)}",
-                                hx_target="#main",
-                                hx_swap="outerHTML",
-                                hx_sync="body:replace",
-                            )
-                            if any(r.run_id == resume_from for r in runs)
-                            else Code(resume_from)
-                        ),
-                        classes=["cluster", "align-center", "small"],
+                meta_parts = tuple(
+                    part
+                    for part in (
+                        f"started={selected_run.started_at}"
+                        if selected_run.started_at is not None
+                        else None,
+                        f"finished={selected_run.finished_at}"
+                        if selected_run.finished_at is not None
+                        else None,
+                        f"duration={_format_duration(selected_run.duration)}"
+                        if selected_run.duration is not None
+                        else None,
                     )
+                    if part is not None
                 )
+                meta_row: list[AnyChildren] = (
+                    [Paragraph(Code("  ".join(meta_parts)))] if meta_parts else []
+                )
+                del meta_parts
+                if (resume_from := selected_run.resume_from) is not None:
+                    meta_row.extend(
+                        (
+                            Paragraph("Resumed from:"),
+                            (
+                                Button(
+                                    resume_from,
+                                    classes=["small"],
+                                    hx_get=f"/pipelines/{pid}{_qs(run_id=resume_from)}",
+                                    hx_target="#main",
+                                    hx_swap="outerHTML",
+                                    hx_sync="body:replace",
+                                )
+                                if any(r.run_id == resume_from for r in runs)
+                                else Code(resume_from)
+                            ),
+                        )
+                    )
+                if len(meta_row) == 1:
+                    children.append(meta_row[0])
+                elif meta_row:
+                    children.append(
+                        div(*meta_row, classes=["cluster", "align-center", "small"])
+                    )
+                del meta_row
         else:
             children.append(Paragraph("No recorded runs yet."))
 
