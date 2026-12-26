@@ -767,13 +767,16 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
             )
         ]
         if runs:
+            run_id_to_duration = {
+                r.run_id: d for r in runs[:8] if (d := r.resolve_duration()) is not None
+            }
             children.append(
                 div(
                     *(
                         _status_button_cls(r.status, selected=(r.run_id == run_id))(
                             (
-                                f"{r.run_id} [{r.status} · {_format_duration(r.duration)}]"
-                                if r.duration is not None
+                                f"{r.run_id} [{r.status} · {_format_duration(d)}]"
+                                if (d := run_id_to_duration.get(r.run_id)) is not None
                                 else f"{r.run_id} [{r.status}]"
                             ),
                             classes=["small"],
@@ -795,6 +798,11 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                 )
                 is not None
             ):
+                selected_duration = (
+                    d
+                    if (d := run_id_to_duration.get(selected_run.run_id)) is not None
+                    else selected_run.resolve_duration()
+                )
                 meta_parts = tuple(
                     part
                     for part in (
@@ -804,19 +812,24 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                         f"finished={selected_run.finished_at}"
                         if selected_run.finished_at is not None
                         else None,
-                        f"duration={_format_duration(selected_run.duration)}"
-                        if selected_run.duration is not None
+                        f"duration={_format_duration(selected_duration)}"
+                        if selected_duration is not None
                         else None,
                     )
                     if part is not None
                 )
-                meta_row: list[AnyChildren] = (
-                    [Paragraph(Code("  ".join(meta_parts)))] if meta_parts else []
-                )
+                del selected_duration
+                if meta_parts:
+                    children.append(
+                        Paragraph(
+                            Code("  ".join(meta_parts)),
+                            style={"max-inline-size": "none"},
+                        )
+                    )
                 del meta_parts
                 if (resume_from := selected_run.resume_from) is not None:
-                    meta_row.extend(
-                        (
+                    children.append(
+                        div(
                             Paragraph("Resumed from:"),
                             (
                                 Button(
@@ -830,15 +843,10 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                                 if any(r.run_id == resume_from for r in runs)
                                 else Code(resume_from)
                             ),
+                            classes=["cluster", "align-center", "small"],
                         )
                     )
-                if len(meta_row) == 1:
-                    children.append(meta_row[0])
-                elif meta_row:
-                    children.append(
-                        div(*meta_row, classes=["cluster", "align-center", "small"])
-                    )
-                del meta_row
+            del run_id_to_duration
         else:
             children.append(Paragraph("No recorded runs yet."))
 

@@ -334,6 +334,22 @@ class RunView:
             resume_from=_strip_or_none(raw.get("resume_from")),
         )
 
+    def resolve_duration(self, *, now: datetime | None = None) -> float | None:
+        if self.duration is not None:
+            return self.duration
+        if self.status != RunStatus.RUNNING or self.started_at is None:
+            return None
+        try:
+            started = datetime.fromisoformat(self.started_at)
+        except ValueError:
+            return None
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=UTC)
+        return max(
+            ((now if now is not None else datetime.now(UTC)) - started).total_seconds(),
+            0.0,
+        )
+
     def to_json(self) -> dict[str, object]:
         return {
             "run_id": self.run_id,
