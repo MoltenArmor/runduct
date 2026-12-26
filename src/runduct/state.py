@@ -28,7 +28,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 
-from runduct.models import Event, PipelineSpec, RunStatus, RunSummary, StepStatus
+from runduct.models import (
+    Event,
+    PipelineSpec,
+    RunDetail,
+    RunStatus,
+    RunSummary,
+    StepState,
+    StepStatus,
+)
 
 
 class ConcurrencyLimitError(RuntimeError):
@@ -41,7 +49,10 @@ class _EventRecord(TypedDict):
     step: str
     status: str
     duration: float
+    exit_code: NotRequired[int | None]
     resume_from: NotRequired[str]
+    from_run: NotRequired[str]
+    message: NotRequired[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,8 +83,12 @@ class RunLayout:
     def stderr_file(self, step: str) -> Path:
         return self.logs_dir / f"{step}.stderr"
 
+    @staticmethod
+    def artifact_path(run_dir: Path, step: str, output: str) -> Path:
+        return run_dir / "artifacts" / step / output
+
     def artifact_dir(self, step: str, output: str) -> Path:
-        return self.artifacts_dir / step / output
+        return self.artifact_path(self.run_dir, step, output)
 
     def pipe_file(self, step: str, output: str) -> Path:
         return self.pipes_dir / f"{step}.{output}"
@@ -470,6 +485,7 @@ def open_run(
         del tmp_dir
 
         stack.callback(os.close, lock_fd)
+        del lock_fd
         _update_latest(runs_dir, run_id)
 
         try:
@@ -512,33 +528,47 @@ def resolve_run(
             is not None
         ):
             return latest
-        raise FileNotFoundError(f"No previous runs found to resume for {pipeline_id}")
+        raise FileNotFoundError(f"No runs found for {pipeline_id}")
 
-    raise FileNotFoundError(f"Previous run directory not found: {runs_dir / run_id}")
+    raise FileNotFoundError(f"Run directory not found: {runs_dir / run_id}")
 
 
-def load_step_statuses(run_dir: Path) -> Mapping[str, StepStatus]:
+def _iter_events(run_dir: Path) -> Generator[_EventRecord, None, None]:
     if not (events_path := run_dir / "events.jsonl").is_file():
-        return {}
-
-    step_to_status: dict[str, StepStatus] = {}
-    for line in events_path.read_text(encoding="utf-8").splitlines():
+        return
+    try:
+        lines = events_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return
+    for line in lines:
         if not line.strip():
             continue
         try:
-            ev = cast(_EventRecord, cast(object, json.loads(line)))
+            yield cast(_EventRecord, cast(object, json.loads(line)))
         except ValueError:
             continue
-        match ev["event"]:
-            case Event.STEP_FINISHED:
-                step_to_status[ev["step"]] = StepStatus(ev["status"])
-            case Event.STEP_CACHED:
-                step_to_status[ev["step"]] = StepStatus.CACHED
-            case Event.STEP_SKIPPED:
-                step_to_status[ev["step"]] = StepStatus.SKIPPED
-            case _:
-                pass
-    return step_to_status
+
+
+def _load_run_env(run_dir: Path) -> Mapping[str, str]:
+    try:
+        if not isinstance(
+            raw := cast(
+                object, json.loads((run_dir / "env.json").read_text(encoding="utf-8"))
+            ),
+            dict,
+        ):
+            return {}
+    except (OSError, ValueError):
+        return {}
+    return {
+        k: v
+        for k, v in cast(dict[object, object], raw).items()
+        if isinstance(k, str) and isinstance(v, str)
+    }
+
+
+def load_step_statuses(run_dir: Path) -> Mapping[str, StepStatus]:
+    return {k: s.status for k, s in _load_detail("", run_dir).steps.items()}
 
 
 def _load_summary(pipeline_id: str, run_dir: Path) -> RunSummary:
@@ -551,25 +581,18 @@ def _load_summary(pipeline_id: str, run_dir: Path) -> RunSummary:
     duration: float | None = None
     resume_from: str | None = None
 
-    if (events_path := run_dir / "events.jsonl").is_file():
-        for line in events_path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            try:
-                ev = cast(_EventRecord, cast(object, json.loads(line)))
-            except ValueError:
-                continue
-            match ev["event"]:
-                case Event.RUN_STARTED:
-                    started_at, resume_from = ev["ts"], ev.get("resume_from")
-                case Event.RUN_FINISHED:
-                    finished_at, status, duration = (
-                        ev["ts"],
-                        RunStatus(ev["status"]),
-                        float(ev["duration"]),
-                    )
-                case _:
-                    pass
+    for ev in _iter_events(run_dir):
+        match ev["event"]:
+            case Event.RUN_STARTED:
+                started_at, resume_from = ev["ts"], ev.get("resume_from")
+            case Event.RUN_FINISHED:
+                finished_at, status, duration = (
+                    ev["ts"],
+                    RunStatus(ev["status"]),
+                    float(ev["duration"]),
+                )
+            case _:
+                pass
 
     return RunSummary(
         run_id=run_dir.name,
@@ -577,13 +600,124 @@ def _load_summary(pipeline_id: str, run_dir: Path) -> RunSummary:
         status=(
             status
             if status is not None
-            else (RunStatus.RUNNING if alive else RunStatus.FAILED)
+            else (RunStatus.RUN if alive else RunStatus.FAIL)
         ),
         started_at=started_at,
         finished_at=finished_at,
         duration=duration,
         run_dir=run_dir,
         resume_from=resume_from,
+    )
+
+
+def _load_detail(pipeline_id: str, run_dir: Path) -> RunDetail:
+    # Probe liveness before reading events.jsonl so a run that flushes
+    # RUN_FINISHED and then releases `.lock` can never be misread as crashed.
+    alive = is_run_alive(run_dir)
+    run_status: RunStatus | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+    duration: float | None = None
+    resume_from: str | None = None
+
+    (
+        step_to_status,
+        step_to_duration,
+        step_to_exit_code,
+        step_to_cached_from,
+        step_to_notification,
+    ) = (
+        dict[str, StepStatus](),
+        dict[str, float](),
+        dict[str, int | None](),
+        dict[str, str](),
+        dict[str, str](),
+    )
+
+    for ev in _iter_events(run_dir):
+        match ev["event"]:
+            case Event.RUN_STARTED:
+                started_at, resume_from = ev["ts"], ev.get("resume_from")
+            case Event.RUN_FINISHED:
+                finished_at, run_status, duration = (
+                    ev["ts"],
+                    RunStatus(ev["status"]),
+                    float(ev["duration"]),
+                )
+            case Event.STEP_STARTED:
+                step = ev["step"]
+                step_to_status[step] = StepStatus.RUNNING
+                step_to_duration.pop(step, None)
+                step_to_exit_code.pop(step, None)
+                step_to_cached_from.pop(step, None)
+                step_to_notification.pop(step, None)
+            case Event.STEP_NOTIFY:
+                step = ev["step"]
+                if (raw := ev.get("message")) is not None and (msg := raw.strip()):
+                    step_to_notification[step] = msg
+                else:
+                    step_to_notification.pop(step, None)
+            case Event.STEP_FINISHED:
+                step = ev["step"]
+                step_to_status[step] = StepStatus(ev["status"])
+                if (raw_dur := ev.get("duration")) is not None:
+                    step_to_duration[step] = float(raw_dur)
+                if "exit_code" in ev:
+                    step_to_exit_code[step] = ev["exit_code"]
+            case Event.STEP_CACHED:
+                step = ev["step"]
+                step_to_status[step] = StepStatus.CACHED
+                if (raw := ev.get("from_run")) is not None and (
+                    from_run := raw.strip()
+                ):
+                    step_to_cached_from[step] = from_run
+            case Event.STEP_SKIPPED:
+                step_to_status[ev["step"]] = StepStatus.SKIPPED
+            case _:
+                pass
+
+    final_status = (
+        run_status
+        if run_status is not None
+        else (RunStatus.RUN if alive else RunStatus.FAIL)
+    )
+    return RunDetail(
+        summary=RunSummary(
+            run_id=run_dir.name,
+            pipeline_id=pipeline_id,
+            status=final_status,
+            started_at=started_at,
+            finished_at=finished_at,
+            duration=duration,
+            run_dir=run_dir,
+            resume_from=resume_from,
+        ),
+        steps={
+            name: StepState(
+                status=(
+                    StepStatus.FAILED
+                    if final_status is not RunStatus.RUN and st is StepStatus.RUNNING
+                    else st
+                ),
+                duration=step_to_duration.get(name),
+                exit_code=step_to_exit_code.get(name),
+                cached_from=step_to_cached_from.get(name),
+                notification=step_to_notification.get(name),
+            )
+            for name, st in step_to_status.items()
+        },
+        env=_load_run_env(run_dir),
+    )
+
+
+def load_run(
+    pipeline_id: str,
+    run_id: str = "latest",
+    state_root: Path | None = None,
+) -> RunDetail:
+    return _load_detail(
+        pipeline_id,
+        resolve_run(pipeline_id, run_id, state_root=state_root),
     )
 
 

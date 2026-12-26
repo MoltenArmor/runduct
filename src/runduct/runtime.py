@@ -452,9 +452,11 @@ def schedule(
     )
     sorter.prepare()
 
-    step_to_result: dict[str, StepResult] = {}
-    future_to_step: dict[Future[StepResult], str] = {}
-    has_failure = False
+    step_to_result, future_to_step, has_failure = (
+        dict[str, StepResult](),
+        dict[Future[StepResult], str](),
+        False,
+    )
     with ThreadPoolExecutor(spec.max_workers) as tpe:
         try:
             while sorter.is_active():
@@ -489,6 +491,7 @@ def schedule(
                     for name in ready
                     if name not in step_to_reason
                 }
+                del ready, step_to_reason
                 if not future_to_step:
                     continue
 
@@ -585,13 +588,13 @@ def execute_run(
 
         duration, status = (
             time.monotonic() - t0,
-            RunStatus.SUCCEEDED
+            RunStatus.OK
             if (
                 not ctrl.is_stopped
                 or (spec.kind is PipelineKind.STREAM and len(steps) == len(spec.steps))
             )
             and all(r.status in OK_STATUSES for r in steps)
-            else RunStatus.FAILED,
+            else RunStatus.FAIL,
         )
         sink.emit(
             Event.RUN_FINISHED,

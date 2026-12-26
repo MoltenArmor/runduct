@@ -130,6 +130,14 @@ def scan_steps(root: Path) -> tuple[tuple[str, Path, Path], ...]:
     return tuple((d.name, d, d / "run") for d in dirs)
 
 
+def _parse_description(raw: object) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise TypeError(f"description must be a string, got: {type(raw).__name__}")
+    return raw.strip() or None
+
+
 def _parse_positive_int(raw: object, field: str) -> int | None:
     if raw is None:
         return None
@@ -334,15 +342,6 @@ def scan_pipeline(root: Path) -> PipelineSpec:
             )
     conf = load_yaml(config_path) if config_path is not None else PipelineYamlConf()
 
-    tmp: object = conf.get("description")
-    if tmp is None:
-        description = None
-    elif not isinstance(tmp, str):
-        raise TypeError(f"description must be a string, got: {type(tmp).__name__}")
-    else:
-        description = tmp.strip() or None
-    del tmp
-
     max_workers, concurrency, history, fail_fast = (
         mw
         if (mw := _parse_positive_int(conf.get("max_workers"), "max_workers"))
@@ -371,7 +370,7 @@ def scan_pipeline(root: Path) -> PipelineSpec:
         name=name,
         root=resolved,
         steps=steps,
-        description=description,
+        description=_parse_description(conf.get("description")),
         env=_parse_env(conf.get("env")),
         max_workers=max_workers,
         concurrency=concurrency,

@@ -52,6 +52,7 @@ from runduct_web.models import (
     JournalBatch,
     PipelineKind,
     PipelineView,
+    RunDetailView,
     RunStatus,
     RunView,
     StepLogs,
@@ -74,10 +75,6 @@ def _qs(**params: str | None) -> str:
     )
 
 
-def _format_conf_key(key: str) -> str:
-    return key.replace("_", " ").capitalize()
-
-
 def _format_timeout(timeout: float) -> str:
     return f"{int(timeout)}s" if timeout.is_integer() else f"{timeout}s"
 
@@ -87,16 +84,30 @@ def _format_duration(duration: float) -> str:
     mins, secs = divmod(rem, 60)
     if hours:
         return (
-            f"{hours} Hr {mins} Min {secs} Sec"
+            f"{hours} Hour {mins} Min {secs} Sec"
             if secs
-            else (f"{hours} Hr {mins} Min" if mins else f"{hours} Hr")
+            else (f"{hours} Hour {mins} Min" if mins else f"{hours} Hour")
         )
     if mins:
         return f"{mins} Min {secs} Sec" if secs else f"{mins} Min"
     return f"{secs} Sec"
 
 
-def _status_button_cls(status: str | None, *, selected: bool = False) -> type[Button]:
+def _run_button_cls(status: str, *, selected: bool = False) -> type[Button]:
+    if selected:
+        return ButtonSecondary
+    match status:
+        case RunStatus.OK:
+            return ButtonSuccess
+        case RunStatus.FAIL:
+            return ButtonDanger
+        case RunStatus.RUN:
+            return ButtonInfo
+        case _:
+            return Button
+
+
+def _step_button_cls(status: str | None, *, selected: bool = False) -> type[Button]:
     if selected:
         return ButtonSecondary
     match status:
@@ -318,29 +329,23 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
             ("Kind", str(pipeline.kind)),
             ("Root", str(pipeline.root)),
             (
-                _format_conf_key("concurrency"),
+                "Concurrency",
                 str(pipeline.concurrency)
                 if pipeline.concurrency is not None
                 else "unlimited",
             ),
             (
-                _format_conf_key("history"),
+                "History",
                 str(pipeline.history) if pipeline.history is not None else "unlimited",
             ),
         ]
         if pipeline.kind is not PipelineKind.STREAM:
-            meta_items.append(
-                (_format_conf_key("max_workers"), str(pipeline.max_workers))
-            )
-        meta_items.append(
-            (_format_conf_key("fail_fast"), "true" if pipeline.fail_fast else "false")
-        )
+            meta_items.append(("Max workers", str(pipeline.max_workers)))
+        meta_items.append(("Fail fast", "true" if pipeline.fail_fast else "false"))
         if pipeline.timeout is not None:
-            meta_items.append(
-                (_format_conf_key("timeout"), _format_timeout(pipeline.timeout))
-            )
+            meta_items.append(("Timeout", _format_timeout(pipeline.timeout)))
         if pipeline.retries:
-            meta_items.append((_format_conf_key("retries"), str(pipeline.retries)))
+            meta_items.append(("Retries", str(pipeline.retries)))
         children.append(
             Box(
                 Pairs(*(x for k, v in meta_items for x in (Key(k), Value(v)))),
@@ -350,6 +355,7 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
         del meta_items
 
         panel = Stack(*children, id="pipeline-status", classes=["small"])
+        del children
         if active_units or self.attrs["has_running_run"]:
             panel.attrs["hx_get"] = f"/pipelines/{pid}/status{_qs(run_id=run_id)}"
             panel.attrs["hx_include"] = "#step-logs [name=step]"
@@ -535,14 +541,14 @@ class StepConfContent(Component[NoChildren, StepConfContentAttrs]):
         if pipeline_kind is not PipelineKind.STREAM:
             items.append(
                 (
-                    _format_conf_key("needs"),
+                    "Needs",
                     ", ".join(step.needs) if step.needs else "(none)",
                 )
             )
         if pipeline_kind is not PipelineKind.SIMPLE:
             items.append(
                 (
-                    _format_conf_key("inputs"),
+                    "Inputs",
                     ", ".join(f"{k}<-{v}" for k, v in step.inputs.items())
                     if step.inputs
                     else "(none)",
@@ -550,18 +556,18 @@ class StepConfContent(Component[NoChildren, StepConfContentAttrs]):
             )
             items.append(
                 (
-                    _format_conf_key("outputs"),
+                    "Outputs",
                     ", ".join(step.outputs) if step.outputs else "(none)",
                 )
             )
         items.append(
             (
-                _format_conf_key("timeout"),
+                "Timeout",
                 _format_timeout(step.timeout) if step.timeout is not None else "(none)",
             )
         )
         if pipeline_kind is not PipelineKind.STREAM:
-            items.append((_format_conf_key("retries"), str(step.retries)))
+            items.append(("Retries", str(step.retries)))
 
         return Stack(
             Paragraph(Code(step.name)),
@@ -658,7 +664,7 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
             label = step.name
 
         buttons: list[AnyChildren] = [
-            _status_button_cls(status, selected=selected)(
+            _step_button_cls(status, selected=selected)(
                 label,
                 classes=["small"],
                 hx_get=f"/pipelines/{pid}/step-logs{_qs(run_id=run_id, step=None if selected else step.name)}",
@@ -698,22 +704,16 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
         ]
         del buttons
         if step.needs:
-            card_items.append(
-                Paragraph(f"{_format_conf_key('needs')}: ", Code(", ".join(step.needs)))
-            )
+            card_items.append(Paragraph("Needs: ", Code(", ".join(step.needs))))
         if step.inputs:
             card_items.append(
                 Paragraph(
-                    f"{_format_conf_key('inputs')}: ",
+                    "Inputs: ",
                     Code(", ".join(f"{k}<-{v}" for k, v in step.inputs.items())),
                 )
             )
         if step.outputs:
-            card_items.append(
-                Paragraph(
-                    f"{_format_conf_key('outputs')}: ", Code(", ".join(step.outputs))
-                )
-            )
+            card_items.append(Paragraph("Outputs: ", Code(", ".join(step.outputs))))
 
         return Box(Stack(*card_items, classes=["tiny"]), classes=["small"])
 
@@ -721,9 +721,7 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
 class TopologyPanelAttrs(Attrs):
     pipeline: PipelineView
     runs: tuple[RunView, ...]
-    run_id: NotRequired[str | None]
-    step_to_status: Mapping[str, str]
-    step_to_notification: Mapping[str, str]
+    detail: NotRequired[RunDetailView | None]
     selected_step: NotRequired[str | None]
     oob: NotRequired[bool]
 
@@ -731,22 +729,16 @@ class TopologyPanelAttrs(Attrs):
 class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
     @override
     def render(self) -> Stack:
-        (
-            pipeline,
-            runs,
-            run_id,
-            step_to_status,
-            step_to_notification,
-            selected_step,
-        ) = (
+        pipeline, runs, detail, selected_step = (
             self.attrs["pipeline"],
             self.attrs["runs"],
-            self.attrs.get("run_id"),
-            self.attrs["step_to_status"],
-            self.attrs["step_to_notification"],
+            self.attrs.get("detail"),
             self.attrs.get("selected_step"),
         )
-        pid = _url_id(pipeline.id)
+        run_id, pid = (
+            detail.run.run_id if detail is not None else None,
+            _url_id(pipeline.id),
+        )
 
         children: list[AnyChildren] = [
             header(
@@ -773,7 +765,7 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
             children.append(
                 Grid(
                     *(
-                        _status_button_cls(r.status, selected=(r.run_id == run_id))(
+                        _run_button_cls(r.status, selected=(r.run_id == run_id))(
                             (
                                 f"{r.run_id} [{r.status.upper()} · {_format_duration(d)}]"
                                 if (d := run_id_to_duration.get(r.run_id)) is not None
@@ -794,13 +786,8 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                     attrs={"focusgroup": "toolbar inline wrap"},
                 )
             )
-            if (
-                run_id is not None
-                and (
-                    selected_run := next((r for r in runs if r.run_id == run_id), None)
-                )
-                is not None
-            ):
+            if detail is not None:
+                selected_run = detail.run
                 selected_duration = (
                     d
                     if (d := run_id_to_duration.get(selected_run.run_id)) is not None
@@ -849,10 +836,12 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                             classes=["cluster", "align-center", "small"],
                         )
                     )
+                del selected_run
             del run_id_to_duration
         else:
             children.append(Paragraph("No recorded runs yet."))
 
+        step_to_state = detail.steps if detail is not None else {}
         for idx, layer in enumerate(
             TopologyLayout.from_steps(pipeline.steps).layers, start=1
         ):
@@ -864,8 +853,12 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                             pipeline_id=pipeline.id,
                             pipeline_kind=pipeline.kind,
                             step=step,
-                            status=step_to_status.get(step.name),
-                            notification=step_to_notification.get(step.name),
+                            status=(
+                                st.status
+                                if (st := step_to_state.get(step.name)) is not None
+                                else None
+                            ),
+                            notification=st.notification if st is not None else None,
                             run_id=run_id,
                             selected=(step.name == selected_step),
                         )
@@ -873,8 +866,10 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                     )
                 )
             )
+        del step_to_state
 
         panel = Stack(*children, id="topology-panel", classes=["small"])
+        del children
         if self.attrs.get("oob"):
             panel.attrs["hx_swap_oob"] = "morph"
         return panel
@@ -978,6 +973,7 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
             )
         )
         box = Box(Stack(*children, classes=["small"]), id="step-logs")
+        del children
         if step_logs.status == StepStatus.RUNNING:
             box.attrs["hx_get"] = (
                 f"/pipelines/{pid}/step-logs{_qs(run_id=step_logs.run_id, step=step_logs.step, poll='1')}"
@@ -991,9 +987,7 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
 class StepLogsUpdateAttrs(Attrs):
     pipeline: PipelineView
     runs: tuple[RunView, ...]
-    run_id: NotRequired[str | None]
-    step_to_status: Mapping[str, str]
-    step_to_notification: Mapping[str, str]
+    detail: NotRequired[RunDetailView | None]
     step_logs: NotRequired[StepLogs | None]
     message: NotRequired[str | None]
 
@@ -1001,24 +995,22 @@ class StepLogsUpdateAttrs(Attrs):
 class StepLogsUpdate(Component[NoChildren, StepLogsUpdateAttrs]):
     @override
     def render(self) -> Blank[AnyChildren]:
-        pipeline, run_id, step_logs = (
+        pipeline, detail, step_logs = (
             self.attrs["pipeline"],
-            self.attrs.get("run_id"),
+            self.attrs.get("detail"),
             self.attrs.get("step_logs"),
         )
         return Blank(
             StepLogsPanel(
                 pipeline_id=pipeline.id,
-                run_id=run_id,
+                run_id=detail.run.run_id if detail is not None else None,
                 step_logs=step_logs,
                 message=self.attrs.get("message"),
             ),
             TopologyPanel(
                 pipeline=pipeline,
                 runs=self.attrs["runs"],
-                run_id=run_id,
-                step_to_status=self.attrs["step_to_status"],
-                step_to_notification=self.attrs["step_to_notification"],
+                detail=detail,
                 selected_step=step_logs.step if step_logs is not None else None,
                 oob=True,
             ),
@@ -1143,9 +1135,7 @@ class StatusUpdateAttrs(Attrs):
     pipeline: PipelineView
     units: UnitSnapshot
     runs: tuple[RunView, ...]
-    run_id: NotRequired[str | None]
-    step_to_status: Mapping[str, str]
-    step_to_notification: Mapping[str, str]
+    detail: NotRequired[RunDetailView | None]
     selected_step: NotRequired[str | None]
     pipelines: tuple[PipelineView, ...]
     action_error: NotRequired[str | None]
@@ -1157,17 +1147,18 @@ class StatusUpdateAttrs(Attrs):
 class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
     @override
     def render(self) -> Blank[AnyChildren]:
-        pipeline, units, runs, run_id = (
+        pipeline, units, runs, detail = (
             self.attrs["pipeline"],
             self.attrs["units"],
             self.attrs["runs"],
-            self.attrs.get("run_id"),
+            self.attrs.get("detail"),
         )
+        run_id = detail.run.run_id if detail is not None else None
         items: list[AnyChildren] = [
             StatusPanel(
                 pipeline=pipeline,
                 active_units=units.for_pipeline(pipeline.id),
-                has_running_run=any(r.status == RunStatus.RUNNING for r in runs),
+                has_running_run=any(r.status == RunStatus.RUN for r in runs),
                 systemd_error=units.error,
                 run_id=run_id,
                 action_error=self.attrs.get("action_error"),
@@ -1175,9 +1166,7 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
             TopologyPanel(
                 pipeline=pipeline,
                 runs=runs,
-                run_id=run_id,
-                step_to_status=self.attrs["step_to_status"],
-                step_to_notification=self.attrs["step_to_notification"],
+                detail=detail,
                 selected_step=self.attrs.get("selected_step"),
                 oob=True,
             ),
@@ -1215,24 +1204,21 @@ class PipelineDetailAttrs(Attrs):
     pipeline: PipelineView
     units: UnitSnapshot
     runs: tuple[RunView, ...]
-    run_id: NotRequired[str | None]
-    step_to_status: Mapping[str, str]
-    step_to_notification: Mapping[str, str]
+    detail: NotRequired[RunDetailView | None]
     step_logs: NotRequired[StepLogs | None]
-    env_pairs: tuple[tuple[str, str | None], ...]
-    run_env: NotRequired[Mapping[str, str]]
 
 
 class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
     @override
     def render(self) -> main:
-        pipeline, units, runs, run_id, step_logs = (
+        pipeline, units, runs, detail, step_logs = (
             self.attrs["pipeline"],
             self.attrs["units"],
             self.attrs["runs"],
-            self.attrs.get("run_id"),
+            self.attrs.get("detail"),
             self.attrs.get("step_logs"),
         )
+        run_id = detail.run.run_id if detail is not None else None
         return main(
             Stack(
                 PipelineHeader(pipeline_id=pipeline.id, run_id=run_id),
@@ -1240,25 +1226,19 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                     StatusPanel(
                         pipeline=pipeline,
                         active_units=units.for_pipeline(pipeline.id),
-                        has_running_run=any(
-                            r.status == RunStatus.RUNNING for r in runs
-                        ),
+                        has_running_run=any(r.status == RunStatus.RUN for r in runs),
                         systemd_error=units.error,
                         run_id=run_id,
                     ),
                     EnvPanel(
-                        env_pairs=self.attrs["env_pairs"],
-                        run_env=r
-                        if (r := self.attrs.get("run_env")) is not None
-                        else {},
+                        env_pairs=pipeline.default_env_pairs,
+                        run_env=detail.env if detail is not None else {},
                     ),
                 ),
                 TopologyPanel(
                     pipeline=pipeline,
                     runs=runs,
-                    run_id=run_id,
-                    step_to_status=self.attrs["step_to_status"],
-                    step_to_notification=self.attrs["step_to_notification"],
+                    detail=detail,
                     selected_step=step_logs.step if step_logs is not None else None,
                 ),
                 StepLogsPanel(

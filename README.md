@@ -165,6 +165,7 @@ runduct list [root] [--json]
 runduct inspect <pipeline_dir> [--json]
 runduct run <pipeline_dir> [--json | --no-capture] [--resume <run_id|latest>] [--step STEP] [--env KEY=VALUE ...]
 runduct runs <pipeline_dir | type@name> [--json]
+runduct show <pipeline_dir | type@name> [run_id] [--json]
 runduct prune <pipeline_dir | type@name> [--keep N] [--json]
 ```
 

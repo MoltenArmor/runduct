@@ -67,9 +67,11 @@ def _setup_channels(
     spec: PipelineSpec,
     layout: RunLayout,
 ) -> tuple[Mapping[str, int], Mapping[str, int], Mapping[PortRef, Path]]:
-    step_to_stdin: dict[str, int] = {}
-    step_to_stdout: dict[str, int] = {}
-    ref_to_fifo: dict[PortRef, Path] = {}
+    step_to_stdin, step_to_stdout, ref_to_fifo = (
+        dict[str, int](),
+        dict[str, int](),
+        dict[PortRef, Path](),
+    )
 
     for step in spec.steps:
         for port, ref in step.inputs.items():
@@ -110,9 +112,11 @@ def run_stream(
         step_to_stdin, step_to_stdout, ref_to_fifo = _setup_channels(spec, layout)
 
         def body(sink: EventSink, _ctrl: RunCtrl) -> tuple[StepResult, ...]:
-            t0 = time.monotonic()
-            step_to_proc: dict[str, subprocess.Popen[bytes]] = {}
-            step_to_notify: dict[str, ExitStack] = {}
+            t0, step_to_proc, step_to_notify = (
+                time.monotonic(),
+                dict[str, subprocess.Popen[bytes]](),
+                dict[str, ExitStack](),
+            )
 
             try:
                 try:
@@ -185,8 +189,7 @@ def run_stream(
                         step, status, rc, 1, time.monotonic() - t0, layout, sink
                     )
 
-                step_to_result: dict[str, StepResult] = {}
-                aborted = False
+                step_to_result, aborted = dict[str, StepResult](), False
 
                 with ThreadPoolExecutor(max_workers=len(spec.steps)) as tpe:
                     future_to_step: dict[Future[StepResult], str] = {

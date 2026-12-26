@@ -62,8 +62,7 @@ def _resolve_reusable(
     prev_run_dir: Path,
     step_to_status: Mapping[str, StepStatus],
 ) -> frozenset[str]:
-    step_map = spec.step_map
-    reusable: set[str] = set()
+    step_map, reusable = spec.step_map, set[str]()
 
     for name in graphlib.TopologicalSorter(
         {s.name: s.needs for s in spec.steps}
@@ -73,7 +72,7 @@ def _resolve_reusable(
             step_to_status.get(name) in OK_STATUSES
             and all(dep in reusable for dep in step.needs)
             and all(
-                (prev_run_dir / "artifacts" / name / out).is_dir()
+                RunLayout.artifact_path(prev_run_dir, name, out).is_dir()
                 for out in step.outputs
             )
         ):
@@ -88,8 +87,10 @@ def _find_descendants(spec: PipelineSpec, root_step: str) -> frozenset[str]:
         for dep in s.needs:
             downstream[dep].append(s.name)
 
-    visited: set[str] = set()
-    stack = [*children] if (children := downstream.get(root_step)) is not None else []
+    visited, stack = (
+        set[str](),
+        [*children] if (children := downstream.get(root_step)) is not None else [],
+    )
     while stack:
         cur = stack.pop()
         if cur in visited:
@@ -107,7 +108,9 @@ def _link_cached_step(
     sink: EventSink,
 ) -> StepResult:
     for out in step.outputs:
-        if (src := (prev_run_dir / "artifacts" / step.name / out).resolve()).is_dir():
+        if (
+            src := RunLayout.artifact_path(prev_run_dir, step.name, out).resolve()
+        ).is_dir():
             dst = layout.artifact_dir(step.name, out)
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.symlink_to(
@@ -172,7 +175,9 @@ def run_artifact(
                 f"{port}<-{ref}"
                 for port, ref in target.inputs.items()
                 if prev_statuses.get(ref.step) not in OK_STATUSES
-                or not (prev_run_dir / "artifacts" / ref.step / ref.output).is_dir()
+                or not RunLayout.artifact_path(
+                    prev_run_dir, ref.step, ref.output
+                ).is_dir()
             ]
         )
     ):

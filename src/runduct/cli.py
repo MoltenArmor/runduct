@@ -6,6 +6,7 @@ Subcommands:
 - runduct inspect <pipeline_dir> [--json]
 - runduct run <pipeline_dir> [--json] [--resume <run_id|latest>] [--step STEP] [--env KEY=VALUE]
 - runduct runs <pipeline_dir | type@name> [--json]
+- runduct show <pipeline_dir | type@name> [run_id] [--json]
 - runduct prune <pipeline_dir | type@name> [--keep N] [--json]
 """
 
@@ -20,7 +21,14 @@ from typing import cast
 from runduct.executors.artifact import run_artifact
 from runduct.executors.simple import run_simple
 from runduct.executors.stream import run_stream
-from runduct.models import JSON, PipelineKind, PipelineSpec, RunStatus, RunSummary
+from runduct.models import (
+    JSON,
+    PipelineKind,
+    PipelineSpec,
+    RunDetail,
+    RunStatus,
+    RunSummary,
+)
 from runduct.scan import (
     parse_pipeline,
     scan_pipeline,
@@ -28,6 +36,7 @@ from runduct.scan import (
 )
 from runduct.state import (
     ConcurrencyLimitError,
+    load_run,
     load_runs,
     prune_runs,
     resolve_state_root,
@@ -120,17 +129,64 @@ def _format_pipeline(spec: PipelineSpec) -> str:
     )
 
 
+def _resolve_pipeline_id(raw: str) -> str:
+    kind, name = parse_pipeline(
+        p.resolve().name if (p := Path(raw).expanduser()).is_dir() else raw
+    )
+    return f"{kind}@{name}"
+
+
 def _format_runs(pipeline_id: str, summaries: tuple[RunSummary, ...]) -> str:
     if not summaries:
         return f"(no runs found for {pipeline_id}, state_root={resolve_state_root()})"
     return "\n".join(
         (
-            f"{r.run_id}  {r.status!s:<10} "
+            f"{r.run_id}  {r.status!s:<5} "
             f"{f'{r.duration:.2f}s' if r.duration is not None else '-':<8} "
             f"{r.run_dir}"
             f"{f'  resume={r.resume_from}' if r.resume_from is not None else ''}"
         )
         for r in summaries
+    )
+
+
+def _format_run(detail: RunDetail) -> str:
+    r = detail.summary
+    return "\n".join(
+        (
+            f"run      : {r.run_id}",
+            f"pipeline : {r.pipeline_id}",
+            f"status   : {r.status}",
+            *((f"started  : {r.started_at}",) if r.started_at is not None else ()),
+            *((f"finished : {r.finished_at}",) if r.finished_at is not None else ()),
+            *((f"duration : {r.duration:.2f}s",) if r.duration is not None else ()),
+            f"dir      : {r.run_dir}",
+            *((f"resume   : {r.resume_from}",) if r.resume_from is not None else ()),
+            *(
+                (
+                    "env      :",
+                    *(
+                        f"  - {k}={v.replace('\n', r'\n')}"
+                        for k, v in detail.env.items()
+                    ),
+                )
+                if detail.env
+                else ()
+            ),
+            "steps    :",
+            *(
+                (
+                    f"  - {name:<22} {s.status!s:<10}"
+                    f"{f' {s.duration:.2f}s' if s.duration is not None else ''}"
+                    f"{f' rc={s.exit_code}' if s.exit_code is not None else ''}"
+                    f"{f' from={s.cached_from}' if s.cached_from is not None else ''}"
+                    f"{f' notify={s.notification!r}' if s.notification is not None else ''}"
+                    for name, s in detail.steps.items()
+                )
+                if detail.steps
+                else ("  (no steps recorded)",)
+            ),
+        )
     )
 
 
@@ -186,6 +242,16 @@ def main() -> None:
     s.add_argument("pipeline_dir", help="Pipeline directory path or <type>@<name> ID")
     s.add_argument("--json", action="store_true", help="Output JSON")
 
+    s = sub.add_parser("show", help="Show details of a pipeline run")
+    s.add_argument("pipeline_dir", help="Pipeline directory path or <type>@<name> ID")
+    s.add_argument(
+        "run_id",
+        nargs="?",
+        default="latest",
+        help="Run ID to show (default: latest)",
+    )
+    s.add_argument("--json", action="store_true", help="Output JSON")
+
     s = sub.add_parser(
         "prune",
         help="Remove old finished runs (skipping live runs and --resume targets)",
@@ -225,12 +291,10 @@ def main() -> None:
                     _resolve_override_str(args.resume, "RUNDUCT_OVERRIDE_RESUME"),
                     _resolve_override_str(args.step, "RUNDUCT_OVERRIDE_STEP"),
                 )
-                tmp = {
+                override_env = {
                     **_parse_override_env_json(os.getenv("RUNDUCT_OVERRIDE_ENV")),
                     **_parse_cli_env(args.env),
-                }
-                override_env = tmp if tmp else None
-                del tmp
+                } or None
 
                 match spec.kind:
                     case PipelineKind.SIMPLE:
@@ -263,45 +327,42 @@ def main() -> None:
                             capture=not args.no_capture,
                             override_env=override_env,
                         ).status
-                if status is not RunStatus.SUCCEEDED:
+                if status is not RunStatus.OK:
                     sys.exit(1)
 
             case "runs":
-                kind, name = parse_pipeline(
-                    p.resolve().name
-                    if (p := Path(args.pipeline_dir).expanduser()).is_dir()
-                    else args.pipeline_dir
-                )
-                summaries = load_runs(pipeline_id := f"{kind}@{name}")
-                del kind, name
+                pipeline_id = _resolve_pipeline_id(args.pipeline_dir)
+                summaries = load_runs(pipeline_id)
                 if args.json:
                     _write_json([r.to_json() for r in summaries])
                 else:
                     print(_format_runs(pipeline_id, summaries))
 
-            case "prune":
-                if (p := Path(args.pipeline_dir).expanduser()).is_dir():
-                    if args.keep is None:
-                        spec = scan_pipeline(p)
-                        if spec.history is None:
-                            raise ValueError(
-                                f"Specify --keep N (or set 'history' in pipeline.yaml) for {spec.id}"
-                            )
-                        pipeline_id, keep = spec.id, spec.history
-                        del spec
-                    else:
-                        kind, name = parse_pipeline(p.resolve().name)
-                        pipeline_id, keep = f"{kind}@{name}", args.keep
-                        del kind, name
+            case "show":
+                detail = load_run(_resolve_pipeline_id(args.pipeline_dir), args.run_id)
+                if args.json:
+                    _write_json(detail.to_json())
                 else:
-                    kind, name = parse_pipeline(args.pipeline_dir)
-                    if args.keep is None:
+                    print(_format_run(detail))
+
+            case "prune":
+                if args.keep is not None:
+                    pipeline_id, keep = (
+                        _resolve_pipeline_id(args.pipeline_dir),
+                        args.keep,
+                    )
+                elif (p := Path(args.pipeline_dir).expanduser()).is_dir():
+                    spec = scan_pipeline(p)
+                    if spec.history is None:
                         raise ValueError(
-                            "--keep N is required when pruning by pipeline ID"
+                            f"Specify --keep N (or set 'history' in pipeline.yaml) for {spec.id}"
                         )
-                    pipeline_id, keep = f"{kind}@{name}", args.keep
-                    del kind, name
-                del p
+                    pipeline_id, keep = spec.id, spec.history
+                    del p, spec
+                else:
+                    del p
+                    parse_pipeline(args.pipeline_dir)
+                    raise ValueError("--keep N is required when pruning by pipeline ID")
 
                 removed = prune_runs(pipeline_id, keep)
                 remaining = len(load_runs(pipeline_id))

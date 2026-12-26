@@ -6,35 +6,26 @@ import os
 import re
 import subprocess
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import NotRequired, TypedDict, cast
+from typing import cast
 
 from runduct_web.models import (
-    Event,
     JournalBatch,
     JournalEntry,
     JournalRecord,
     PipelinePayload,
     PipelineView,
+    RunDetailPayload,
+    RunDetailView,
     RunPayload,
     RunView,
-    StepEvents,
     StepLogs,
-    StepStatus,
     UnitListEntry,
     UnitSnapshot,
     UnitState,
     WebConfig,
 )
-
-
-class _EventRecord(TypedDict):
-    event: str
-    step: str
-    status: str
-    from_run: NotRequired[str]
-    message: NotRequired[str]
 
 
 def _run_cmd(
@@ -170,7 +161,15 @@ class Systemd:
                 ],
                 proc.stderr.strip() or f"systemd-run exited with {proc.returncode}",
             )
-            raise RuntimeError(f"{lines[-1]} ({err})" if lines else err)
+            detail = next(
+                (
+                    line
+                    for line in reversed(lines)
+                    if line.startswith("runduct: error:")
+                ),
+                lines[-1] if lines else None,
+            )
+            raise RuntimeError(f"{detail} ({err})" if detail is not None else err)
         return unit
 
     @staticmethod
@@ -236,6 +235,27 @@ class Systemd:
         )
 
 
+def _collect_env(
+    pairs: Iterable[tuple[str, str]],
+    *,
+    skip_blank_row: bool = False,
+) -> Mapping[str, str]:
+    env, seen = dict[str, str](), set[str]()
+    for raw_key, val in pairs:
+        if not (key := raw_key.strip()):
+            if skip_blank_row and not val:
+                continue
+            raise ValueError("Environment variable name cannot be empty")
+        if "=" in key or "\0" in key:
+            raise ValueError(f"Invalid environment variable name: {key!r}")
+        if key in seen:
+            raise ValueError(f"Duplicate environment variable name: {key!r}")
+        seen.add(key)
+        if val:
+            env[key] = val
+    return env
+
+
 def parse_env_pairs(
     keys: Sequence[str],
     vals: Sequence[str],
@@ -243,30 +263,40 @@ def parse_env_pairs(
     """Parse parallel `(env_key, env_val)` form lists; blank values are omitted."""
     if len(keys) != len(vals):
         raise ValueError("Mismatched env keys and values")
-    env: dict[str, str] = {}
-    seen: set[str] = set()
-    for raw_key, raw_val in zip(keys, vals, strict=True):
-        key, val = (
-            raw_key.strip(),
-            re.sub(
-                r"\\([n\\])",
-                lambda m: "\n" if m.group(1) == "n" else "\\",
-                raw_val,
-            ),
-        )
-        if not key:
-            if val:
-                raise ValueError("Environment variable name cannot be empty")
-            continue
-        if "=" in key or "\0" in key:
-            raise ValueError(f"Invalid environment variable name: {key!r}")
-        if key in seen:
-            raise ValueError(f"Duplicate environment variable name: {key!r}")
-        seen.add(key)
-        if not val:
-            continue
-        env[key] = val
-    return env
+    return _collect_env(
+        (
+            (
+                raw_key,
+                re.sub(
+                    r"\\([n\\])",
+                    lambda m: "\n" if m.group(1) == "n" else "\\",
+                    raw_val,
+                ),
+            )
+            for raw_key, raw_val in zip(keys, vals, strict=True)
+        ),
+        skip_blank_row=True,
+    )
+
+
+def parse_env_mapping(raw: object) -> Mapping[str, str]:
+    """Parse a JSON object mapping env names to string values; blank values are omitted."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise TypeError("'env' must be a JSON object")
+
+    def iter_pairs() -> Generator[tuple[str, str], None, None]:
+        for k, v in cast(dict[object, object], raw).items():
+            if not isinstance(k, str):
+                raise TypeError("Environment variable names must be strings")
+            if not isinstance(v, str):
+                raise TypeError(
+                    f"Environment variable value for {k!r} must be a string"
+                )
+            yield k, v
+
+    return _collect_env(iter_pairs())
 
 
 def fetch_runs(cfg: WebConfig, pipeline_id: str) -> tuple[RunView, ...]:
@@ -287,81 +317,25 @@ def fetch_runs(cfg: WebConfig, pipeline_id: str) -> tuple[RunView, ...]:
     )
 
 
-def load_step_events(
-    run_dir: Path,
-    *,
-    is_running: bool = True,
-) -> StepEvents:
-    """Read step statuses, cache origins, and notifications from `events.jsonl` (best-effort)."""
+def fetch_run(
+    cfg: WebConfig,
+    pipeline_id: str,
+    run_id: str,
+) -> RunDetailView | None:
+    """Fetch single-run details via `runduct show <id> <run_id> --json`."""
     try:
-        lines = (
-            (run_dir / "events.jsonl")
-            .read_text(encoding="utf-8", errors="replace")
-            .splitlines()
+        proc = _run_cmd(
+            (cfg.runduct_bin, "show", pipeline_id, run_id, "--json"),
+            env={**os.environ, "RUNDUCT_STATE": str(cfg.state_base / pipeline_id)},
         )
     except OSError:
-        return StepEvents()
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
 
-    step_to_status: dict[str, str] = {}
-    step_to_cached_from: dict[str, str] = {}
-    step_to_notification: dict[str, str] = {}
-    for line in lines:
-        if not line.strip():
-            continue
-        try:
-            ev = cast(_EventRecord, cast(object, json.loads(line)))
-        except ValueError:
-            continue
-        match ev["event"]:
-            case Event.STEP_STARTED:
-                step_to_status[ev["step"]] = StepStatus.RUNNING
-                step_to_notification.pop(ev["step"], None)
-            case Event.STEP_NOTIFY:
-                if (raw := ev.get("message")) is not None and (msg := raw.strip()):
-                    step_to_notification[ev["step"]] = msg
-                else:
-                    step_to_notification.pop(ev["step"], None)
-            case Event.STEP_FINISHED:
-                step_to_status[ev["step"]] = ev["status"]
-            case Event.STEP_CACHED:
-                step_to_status[ev["step"]] = StepStatus.CACHED
-                if (raw := ev.get("from_run")) is not None and (
-                    from_run := raw.strip()
-                ):
-                    step_to_cached_from[ev["step"]] = from_run
-            case Event.STEP_SKIPPED:
-                step_to_status[ev["step"]] = StepStatus.SKIPPED
-            case _:
-                pass
-    return StepEvents(
-        statuses=(
-            {
-                k: (StepStatus.FAILED if v == StepStatus.RUNNING else v)
-                for k, v in step_to_status.items()
-            }
-            if not is_running
-            else step_to_status
-        ),
-        cached_from=step_to_cached_from,
-        notifications=step_to_notification,
+    return RunDetailView.from_json(
+        cast(RunDetailPayload, cast(object, json.loads(proc.stdout)))
     )
-
-
-def load_run_env(run_dir: Path) -> Mapping[str, str]:
-    """Read recorded runtime env overrides from `<run_dir>/env.json` (best-effort)."""
-    try:
-        raw = cast(
-            object, json.loads((run_dir / "env.json").read_text(encoding="utf-8"))
-        )
-    except OSError, ValueError:
-        return {}
-    if not isinstance(raw, dict):
-        return {}
-    return {
-        k: v
-        for k, v in cast(dict[object, object], raw).items()
-        if isinstance(k, str) and isinstance(v, str)
-    }
 
 
 def _read_tail(path: Path, max_bytes: int) -> tuple[str, bool]:

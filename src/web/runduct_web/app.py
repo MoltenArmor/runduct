@@ -36,28 +36,28 @@ from runduct_web.components import (
 from runduct_web.models import (
     PipelineKind,
     PipelineView,
-    RunStatus,
+    RunDetailView,
     RunView,
-    StepEvents,
+    StepLogs,
+    StepStateView,
     StepView,
     UnitSnapshot,
     WebConfig,
+    strip_or_none,
 )
 from runduct_web.sources import (
     Systemd,
     fetch_pipelines,
+    fetch_run,
     fetch_runs,
-    load_run_env,
-    load_step_events,
+    parse_env_mapping,
     parse_env_pairs,
     read_step_logs,
 )
 
 
 def _getenv_safe(name: str) -> str | None:
-    if (raw := os.getenv(name)) is None:
-        return None
-    return v if (v := raw.strip()) else None
+    return strip_or_none(os.getenv(name))
 
 
 def _is_fragment_request(request: Request) -> bool:
@@ -68,9 +68,7 @@ def _is_fragment_request(request: Request) -> bool:
 
 
 def _get_query_param(request: Request, name: str) -> str | None:
-    if (raw := request.query_params.get(name)) is None:
-        return None
-    return v if (v := raw.strip()) else None
+    return strip_or_none(request.query_params.get(name))
 
 
 async def _read_form(request: Request) -> Mapping[str, tuple[str, ...]]:
@@ -132,7 +130,7 @@ def _is_authorized(header: str | None, expected: tuple[str, str]) -> bool:
             .decode("utf-8")
             .partition(":")
         )
-    except ValueError, UnicodeDecodeError:
+    except (ValueError, UnicodeDecodeError):
         return False
     return (
         bool(sep)
@@ -143,7 +141,8 @@ def _is_authorized(header: str | None, expected: tuple[str, str]) -> bool:
 
 class _BasicAuthMiddleware:
     def __init__(self, app: ASGIApp, *, auth: tuple[str, str]) -> None:
-        self.app, self.auth = app, auth
+        self.app = app
+        self.auth = auth
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and not _is_authorized(
@@ -170,44 +169,28 @@ async def _read_json_object(request: Request) -> Mapping[str, object]:
     return cast(dict[str, object], data)
 
 
-def _parse_api_env(raw: object) -> Mapping[str, str]:
-    if raw is None:
-        return {}
-    if not isinstance(raw, dict):
-        raise TypeError("'env' must be a JSON object")
-    env: dict[str, str] = {}
-    seen: set[str] = set()
-    for raw_key, val in cast(dict[object, object], raw).items():
-        if not isinstance(raw_key, str):
-            raise TypeError("Environment variable names must be strings")
-        if not isinstance(val, str):
-            raise TypeError(
-                f"Environment variable value for {raw_key!r} must be a string"
-            )
-        if not (key := raw_key.strip()):
-            raise ValueError("Environment variable name cannot be empty")
-        if "=" in key or "\0" in key:
-            raise ValueError(f"Invalid environment variable name: {key!r}")
-        if key in seen:
-            raise ValueError(f"Duplicate environment variable name: {key!r}")
-        seen.add(key)
-        if not val:
-            continue
-        env[key] = val
-    return env
-
-
 def _parse_optional_str(body: Mapping[str, object], key: str) -> str | None:
     if (val := body.get(key)) is None:
         return None
     if not isinstance(val, str):
         raise TypeError(f"'{key}' must be a string")
-    return v if (v := val.strip()) else None
+    return strip_or_none(val)
 
 
 @dataclass(frozen=True, slots=True)
 class _WebViews:
     cfg: WebConfig
+
+    @staticmethod
+    def read_detail_logs(detail: RunDetailView, step: str) -> StepLogs:
+        state = detail.steps.get(step)
+        return read_step_logs(
+            detail.run.run_dir,
+            step,
+            state.status if state is not None else None,
+            cached_from=state.cached_from if state is not None else None,
+            notification=state.notification if state is not None else None,
+        )
 
     def fetch_run_snapshot(
         self,
@@ -215,27 +198,23 @@ class _WebViews:
         *,
         run_id: str | None = None,
         select_latest: bool = False,
-    ) -> tuple[tuple[RunView, ...], RunView | None, StepEvents]:
+    ) -> tuple[tuple[RunView, ...], RunDetailView | None]:
         runs = fetch_runs(self.cfg, pipeline.id)
-        selected_run = (
-            runs[0]
+        selected_id = (
+            runs[0].run_id
             if select_latest and runs
             else (
-                next((r for r in runs if r.run_id == run_id), None)
-                if run_id is not None
+                run_id
+                if run_id is not None and any(r.run_id == run_id for r in runs)
                 else None
             )
         )
         return (
             runs,
-            selected_run,
             (
-                load_step_events(
-                    selected_run.run_dir,
-                    is_running=(selected_run.status == RunStatus.RUNNING),
-                )
-                if selected_run is not None
-                else StepEvents()
+                fetch_run(self.cfg, pipeline.id, selected_id)
+                if selected_id is not None
+                else None
             ),
         )
 
@@ -270,22 +249,19 @@ class _WebViews:
         wake_journal: bool = False,
         reset_step_logs: bool = False,
     ) -> StatusUpdate:
-        runs, selected_run, events = self.fetch_run_snapshot(
+        runs, detail = self.fetch_run_snapshot(
             pipeline, run_id=run_id, select_latest=select_latest
         )
-        resolved_run_id = selected_run.run_id if selected_run is not None else None
         return StatusUpdate(
             pipeline=pipeline,
             units=Systemd.fetch_units(pipelines),
             runs=runs,
-            run_id=resolved_run_id,
-            step_to_status=events.statuses,
-            step_to_notification=events.notifications,
+            detail=detail,
             selected_step=(
                 selected_step
                 if (
                     not reset_step_logs
-                    and selected_run is not None
+                    and detail is not None
                     and selected_step is not None
                     and selected_step in pipeline.step_map
                 )
@@ -295,7 +271,10 @@ class _WebViews:
             action_error=action_error,
             wake_journal=wake_journal,
             reset_step_logs=reset_step_logs,
-            update_header=(select_latest or resolved_run_id != run_id),
+            update_header=(
+                select_latest
+                or (detail.run.run_id if detail is not None else None) != run_id
+            ),
         )
 
     def dispatch_start(
@@ -353,32 +332,20 @@ class _WebViews:
         run_id: str | None = None,
         step_name: str | None = None,
     ) -> PipelineDetail:
-        runs, selected_run, events = self.fetch_run_snapshot(pipeline, run_id=run_id)
+        runs, detail = self.fetch_run_snapshot(pipeline, run_id=run_id)
         return PipelineDetail(
             pipeline=pipeline,
             units=units,
             runs=runs,
-            run_id=selected_run.run_id if selected_run is not None else None,
-            step_to_status=events.statuses,
-            step_to_notification=events.notifications,
+            detail=detail,
             step_logs=(
-                read_step_logs(
-                    selected_run.run_dir,
-                    step_name,
-                    events.statuses.get(step_name),
-                    cached_from=events.cached_from.get(step_name),
-                    notification=events.notifications.get(step_name),
-                )
+                self.read_detail_logs(detail, step_name)
                 if (
                     step_name is not None
                     and step_name in pipeline.step_map
-                    and selected_run is not None
+                    and detail is not None
                 )
                 else None
-            ),
-            env_pairs=pipeline.default_env_pairs,
-            run_env=(
-                load_run_env(selected_run.run_dir) if selected_run is not None else {}
             ),
         )
 
@@ -684,25 +651,14 @@ class AppFactory:
             if step is not None and step not in pipeline.step_map:
                 return _not_found(f"Unknown step {step!r} on pipeline {pipeline_id!r}")
 
-            runs, selected_run, events = views.fetch_run_snapshot(
-                pipeline, run_id=run_id
-            )
+            runs, detail = views.fetch_run_snapshot(pipeline, run_id=run_id)
             if step is None:
-                return StepLogsUpdate(
-                    pipeline=pipeline,
-                    runs=runs,
-                    run_id=selected_run.run_id if selected_run is not None else None,
-                    step_to_status=events.statuses,
-                    step_to_notification=events.notifications,
-                )
+                return StepLogsUpdate(pipeline=pipeline, runs=runs, detail=detail)
 
-            if selected_run is None:
+            if detail is None:
                 return StepLogsUpdate(
                     pipeline=pipeline,
                     runs=runs,
-                    run_id=None,
-                    step_to_status=events.statuses,
-                    step_to_notification=events.notifications,
                     message=(
                         f"Run {run_id!r} not found for {pipeline.id}."
                         if run_id is not None
@@ -714,26 +670,18 @@ class AppFactory:
                     ),
                 )
 
-            logs = read_step_logs(
-                selected_run.run_dir,
-                step,
-                events.statuses.get(step),
-                cached_from=events.cached_from.get(step),
-                notification=events.notifications.get(step),
-            )
+            logs = views.read_detail_logs(detail, step)
             if _get_query_param(request, "poll") == "1":
                 return StepLogsPanel(
                     pipeline_id=pipeline.id,
-                    run_id=selected_run.run_id,
+                    run_id=detail.run.run_id,
                     step_logs=logs,
                 )
 
             return StepLogsUpdate(
                 pipeline=pipeline,
                 runs=runs,
-                run_id=selected_run.run_id,
-                step_to_status=events.statuses,
-                step_to_notification=events.notifications,
+                detail=detail,
                 step_logs=logs,
             )
 
@@ -832,7 +780,7 @@ class AppFactory:
                 if unknown := body.keys() - {"env", "step", "resume"}:
                     raise ValueError(f"Unknown fields: {', '.join(unknown)}")
                 override_env, step, resume = (
-                    _parse_api_env(body.get("env")),
+                    parse_env_mapping(body.get("env")),
                     _parse_optional_str(body, "step"),
                     _parse_optional_str(body, "resume"),
                 )
@@ -920,7 +868,7 @@ class AppFactory:
                 return _api_error(str(exc), status_code=500)
 
             return JSONResponse(
-                {"pipeline_id": pipeline.id, "stopped_units": list(targets)},
+                {"pipeline_id": pipeline.id, "stopped_units": [*targets]},
                 status_code=202,
             )
 
@@ -941,29 +889,24 @@ class AppFactory:
             _, pipeline = views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _api_error(f"Unknown pipeline: {pipeline_id}", status_code=404)
-            _, selected_run, events = views.fetch_run_snapshot(pipeline, run_id=run_id)
-            if selected_run is None:
+            detail = fetch_run(cfg, pipeline.id, run_id)
+            if detail is None:
                 return _api_error(
                     f"Run {run_id!r} not found for {pipeline.id}",
                     status_code=404,
                 )
             return JSONResponse(
                 {
-                    **selected_run.to_json(),
-                    "env": dict(load_run_env(selected_run.run_dir)),
+                    **detail.run.to_json(),
+                    "env": dict(detail.env),
                     "steps": {
-                        name: {
-                            "status": events.statuses.get(name),
-                            "cached_from": events.cached_from.get(name),
-                            "notification": events.notifications.get(name),
-                        }
+                        name: (
+                            step.to_json()
+                            if (step := detail.steps.get(name)) is not None
+                            else StepStateView().to_json()
+                        )
                         for name in dict.fromkeys(
-                            (
-                                *(s.name for s in pipeline.steps),
-                                *events.statuses,
-                                *events.cached_from,
-                                *events.notifications,
-                            )
+                            (*(s.name for s in pipeline.steps), *detail.steps)
                         )
                     },
                 }
@@ -983,20 +926,12 @@ class AppFactory:
                     f"Unknown step {step!r} on pipeline {pipeline.id!r}",
                     status_code=404,
                 )
-            _, selected_run, events = views.fetch_run_snapshot(pipeline, run_id=run_id)
-            if selected_run is None:
+            detail = fetch_run(cfg, pipeline.id, run_id)
+            if detail is None:
                 return _api_error(
                     f"Run {run_id!r} not found for {pipeline.id}",
                     status_code=404,
                 )
-            return JSONResponse(
-                read_step_logs(
-                    selected_run.run_dir,
-                    step,
-                    events.statuses.get(step),
-                    cached_from=events.cached_from.get(step),
-                    notification=events.notifications.get(step),
-                ).to_json()
-            )
+            return JSONResponse(views.read_detail_logs(detail, step).to_json())
 
         return app

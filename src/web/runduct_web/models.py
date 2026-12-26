@@ -50,6 +50,19 @@ class RunPayload(TypedDict):
     resume_from: NotRequired[str | None]
 
 
+class StepStatePayload(TypedDict):
+    status: str
+    duration: NotRequired[float | None]
+    exit_code: NotRequired[int | None]
+    cached_from: NotRequired[str | None]
+    notification: NotRequired[str | None]
+
+
+class RunDetailPayload(RunPayload):
+    env: dict[str, str]
+    steps: dict[str, StepStatePayload]
+
+
 class UnitListEntry(TypedDict):
     unit: str
     active: str
@@ -62,7 +75,7 @@ class JournalRecord(TypedDict):
     MESSAGE: NotRequired[str | list[int] | None]
 
 
-def _strip_or_none(value: str | None) -> str | None:
+def strip_or_none(value: str | None) -> str | None:
     return (value.strip() or None) if value is not None else None
 
 
@@ -93,9 +106,9 @@ class PipelineKind(StrEnum):
 
 
 class RunStatus(StrEnum):
-    RUNNING = "running"
-    SUCCEEDED = "succeeded"
-    FAILED = "failed"
+    RUN = "run"
+    OK = "ok"
+    FAIL = "fail"
 
 
 class StepStatus(StrEnum):
@@ -105,14 +118,6 @@ class StepStatus(StrEnum):
     FAILED = "failed"
     TIMED_OUT = "timed_out"
     SKIPPED = "skipped"
-
-
-class Event(StrEnum):
-    STEP_STARTED = "step_started"
-    STEP_NOTIFY = "step_notify"
-    STEP_FINISHED = "step_finished"
-    STEP_CACHED = "step_cached"
-    STEP_SKIPPED = "step_skipped"
 
 
 class ActiveState(StrEnum):
@@ -157,8 +162,8 @@ class StepView:
     def to_json(self) -> dict[str, object]:
         return {
             "name": self.name,
-            "needs": list(self.needs),
-            "outputs": list(self.outputs),
+            "needs": [*self.needs],
+            "outputs": [*self.outputs],
             "inputs": dict(self.inputs),
             "timeout": self.timeout,
             "retries": self.retries,
@@ -188,7 +193,7 @@ class PipelineView:
             id=raw["id"],
             kind=PipelineKind(raw["kind"]),
             name=raw["name"],
-            description=_strip_or_none(raw["description"]),
+            description=strip_or_none(raw["description"]),
             root=Path(raw["root"]),
             config_path=Path(p) if (p := raw["config_path"]) is not None else None,
             max_workers=raw["max_workers"],
@@ -280,8 +285,8 @@ class UnitState:
     def from_list_entry(cls, raw: UnitListEntry) -> Self:
         return cls(
             unit=raw["unit"],
-            active=_strip_or_none(raw["active"]) or ActiveState.INACTIVE,
-            sub=_strip_or_none(raw["sub"]) or "dead",
+            active=strip_or_none(raw["active"]) or ActiveState.INACTIVE,
+            sub=strip_or_none(raw["sub"]) or "dead",
         )
 
     @property
@@ -327,17 +332,17 @@ class RunView:
             run_id=raw["run_id"],
             pipeline_id=raw["pipeline_id"],
             status=raw["status"],
-            started_at=_strip_or_none(raw["started_at"]),
-            finished_at=_strip_or_none(raw["finished_at"]),
+            started_at=strip_or_none(raw["started_at"]),
+            finished_at=strip_or_none(raw["finished_at"]),
             duration=float(d) if (d := raw["duration"]) is not None else None,
             run_dir=Path(raw["run_dir"]),
-            resume_from=_strip_or_none(raw.get("resume_from")),
+            resume_from=strip_or_none(raw.get("resume_from")),
         )
 
     def resolve_duration(self, *, now: datetime | None = None) -> float | None:
         if self.duration is not None:
             return self.duration
-        if self.status != RunStatus.RUNNING or self.started_at is None:
+        if self.status != RunStatus.RUN or self.started_at is None:
             return None
         try:
             started = datetime.fromisoformat(self.started_at)
@@ -363,10 +368,65 @@ class RunView:
 
 
 @dataclass(frozen=True, slots=True)
-class StepEvents:
-    statuses: Mapping[str, str] = field(default_factory=dict)
-    cached_from: Mapping[str, str] = field(default_factory=dict)
-    notifications: Mapping[str, str] = field(default_factory=dict)
+class StepStateView:
+    status: str | None = None
+    duration: float | None = None
+    exit_code: int | None = None
+    cached_from: str | None = None
+    notification: str | None = None
+
+    @classmethod
+    def from_json(cls, raw: StepStatePayload) -> Self:
+        return cls(
+            status=raw["status"],
+            duration=float(d) if (d := raw.get("duration")) is not None else None,
+            exit_code=raw.get("exit_code"),
+            cached_from=strip_or_none(raw.get("cached_from")),
+            notification=strip_or_none(raw.get("notification")),
+        )
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "status": self.status,
+            "duration": self.duration,
+            "exit_code": self.exit_code,
+            "cached_from": self.cached_from,
+            "notification": self.notification,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RunDetailView:
+    run: RunView
+    steps: Mapping[str, StepStateView] = field(default_factory=dict)
+    env: Mapping[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def from_json(cls, raw: RunDetailPayload) -> Self:
+        return cls(
+            run=RunView.from_json(raw),
+            steps={
+                name: StepStateView.from_json(step)
+                for name, step in raw["steps"].items()
+            },
+            env={
+                k: v
+                for k, v in raw["env"].items()
+                if isinstance(k, str) and isinstance(v, str)
+            },
+        )
+
+    @property
+    def step_to_status(self) -> Mapping[str, str]:
+        return {k: s.status for k, s in self.steps.items() if s.status is not None}
+
+    @property
+    def step_to_notification(self) -> Mapping[str, str]:
+        return {
+            k: s.notification
+            for k, s in self.steps.items()
+            if s.notification is not None
+        }
 
 
 @dataclass(frozen=True, slots=True)

@@ -22,6 +22,7 @@ class PipelineKind(StrEnum):
 
 
 class StepStatus(StrEnum):
+    RUNNING = "running"
     SUCCEEDED = "succeeded"
     CACHED = "cached"
     FAILED = "failed"
@@ -30,9 +31,9 @@ class StepStatus(StrEnum):
 
 
 class RunStatus(StrEnum):
-    RUNNING = "running"
-    SUCCEEDED = "succeeded"
-    FAILED = "failed"
+    RUN = "run"
+    OK = "ok"
+    FAIL = "fail"
 
 
 class Event(StrEnum):
@@ -204,4 +205,36 @@ class RunSummary:
             "duration": self.duration,
             "run_dir": str(self.run_dir),
             "resume_from": self.resume_from,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class StepState:
+    status: StepStatus
+    duration: float | None = None
+    exit_code: int | None = None
+    cached_from: str | None = None
+    notification: str | None = None
+
+    def to_json(self) -> dict[str, JSON]:
+        return {
+            "status": str(self.status),
+            "duration": self.duration,
+            "exit_code": self.exit_code,
+            "cached_from": self.cached_from,
+            "notification": self.notification,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RunDetail:
+    summary: RunSummary
+    steps: Mapping[str, StepState] = field(default_factory=dict)
+    env: Mapping[str, str] = field(default_factory=dict)
+
+    def to_json(self) -> dict[str, JSON]:
+        return {
+            **self.summary.to_json(),
+            "env": dict(self.env),
+            "steps": {name: s.to_json() for name, s in self.steps.items()},
         }
