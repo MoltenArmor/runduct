@@ -502,10 +502,8 @@ class ModalDialog(Component[AnyChildren, ModalDialogAttrs]):
                         "Close",
                         type="button",
                         classes=["small"],
-                        attrs={
-                            "commandfor": self.attrs["dialog_id"],
-                            "command": "close",
-                        },
+                        commandfor=self.attrs["dialog_id"],
+                        command="close",
                     ),
                     classes=["cluster", "justify-space-between", "align-center"],
                 ),
@@ -513,7 +511,7 @@ class ModalDialog(Component[AnyChildren, ModalDialogAttrs]):
                 classes=["small"],
             ),
             id=self.attrs["dialog_id"],
-            attrs={"closedby": "any"},
+            closedby="any",
             classes=["box"],
             style=(
                 {"margin": "auto", **extra}
@@ -672,10 +670,8 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
                 "Conf",
                 type="button",
                 classes=["small"],
-                attrs={
-                    "commandfor": "step-conf-dialog",
-                    "command": "show-modal",
-                },
+                commandfor="step-conf-dialog",
+                command="show-modal",
                 hx_get=f"/pipelines/{pid}/steps/{sname}/conf",
                 hx_target="#step-conf-body",
                 hx_swap="innerHTML",
@@ -743,10 +739,8 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
                     "Topology",
                     type="button",
                     classes=["small"],
-                    attrs={
-                        "commandfor": "pipeline-topo-dialog",
-                        "command": "show-modal",
-                    },
+                    commandfor="pipeline-topo-dialog",
+                    command="show-modal",
                     hx_get=f"/pipelines/{pid}/topology",
                     hx_target="#pipeline-topo-body",
                     hx_swap="innerHTML",
