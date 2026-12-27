@@ -83,11 +83,7 @@ def _format_duration(duration: float) -> str:
     hours, rem = divmod(max(round(duration), 0), 3600)
     mins, secs = divmod(rem, 60)
     if hours:
-        return (
-            f"{hours}h{mins}m{secs}s"
-            if secs
-            else (f"{hours}h{mins}m" if mins else f"{hours}h")
-        )
+        return f"{hours}h{mins}m" if mins else f"{hours}h"
     if mins:
         return f"{mins}m{secs}s" if secs else f"{mins}m"
     return f"{secs}s"
