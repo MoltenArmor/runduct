@@ -723,7 +723,7 @@ class AppFactory:
                 request.headers.get("last-event-id")
             ) or _get_query_param(request, "cursor")
 
-            async def event_stream() -> AsyncGenerator[ServerSentEvent, None]:
+            async def stream() -> AsyncGenerator[ServerSentEvent, None]:
                 clear_empty = cursor is None
                 async for entry in Systemd.stream_journal(
                     pipeline.journal_units, cursor=cursor
@@ -737,7 +737,7 @@ class AppFactory:
                     )
                     clear_empty = False
 
-            return EventSourceResponse(event_stream(), cleanup_timeout=2.0)
+            return EventSourceResponse(stream(), cleanup_timeout=2.0)
 
         return app
 
