@@ -233,7 +233,7 @@ class PipelineHeader(Component[NoChildren, PipelineHeaderAttrs]):
                     hx_post=f"/pipelines/{pid}/start{qs}",
                     hx_include="#env-form, #step-logs [name=step]",
                     hx_target="#pipeline-status",
-                    hx_swap="morph:outerHTML",
+                    hx_swap="outerHTML",
                     hx_sync="body:replace",
                 ),
                 ButtonDanger(
@@ -241,7 +241,7 @@ class PipelineHeader(Component[NoChildren, PipelineHeaderAttrs]):
                     hx_post=f"/pipelines/{pid}/stop{qs}",
                     hx_include="#step-logs [name=step]",
                     hx_target="#pipeline-status",
-                    hx_swap="morph:outerHTML",
+                    hx_swap="outerHTML",
                     hx_sync="body:replace",
                 ),
                 Button(
@@ -249,7 +249,7 @@ class PipelineHeader(Component[NoChildren, PipelineHeaderAttrs]):
                     hx_get=f"/pipelines/{pid}/status{qs}",
                     hx_include="#step-logs [name=step]",
                     hx_target="#pipeline-status",
-                    hx_swap="morph:outerHTML",
+                    hx_swap="outerHTML",
                     hx_sync="body:replace",
                 ),
                 classes=["small"],
@@ -269,16 +269,20 @@ class StatusPanelAttrs(Attrs):
     has_running_run: bool
     systemd_error: NotRequired[str | None]
     run_id: NotRequired[str | None]
+    selected_step: NotRequired[str | None]
     action_error: NotRequired[str | None]
+    sse_warning: NotRequired[str | None]
 
 
 class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
     @override
     def render(self) -> Stack:
-        pipeline, active_units, run_id = (
+        pipeline, active_units, run_id, selected_step, sse_warning = (
             self.attrs["pipeline"],
             self.attrs["active_units"],
             self.attrs.get("run_id"),
+            self.attrs.get("selected_step"),
+            self.attrs.get("sse_warning"),
         )
         pid = _url_id(pipeline.id)
 
@@ -293,6 +297,8 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
         ]
         if (action_error := self.attrs.get("action_error")) is not None:
             children.append(MessageDanger(Title("Action failed"), action_error))
+        if sse_warning is not None:
+            children.append(MessageWarning(Title("Live updates paused"), sse_warning))
         if active_units:
             children.append(
                 Box(
@@ -306,7 +312,7 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
                                     hx_post=f"/pipelines/{pid}/stop{_qs(unit=u.unit, run_id=run_id)}",
                                     hx_include="#step-logs [name=step]",
                                     hx_target="#pipeline-status",
-                                    hx_swap="morph:outerHTML",
+                                    hx_swap="outerHTML",
                                     hx_sync="body:replace",
                                 ),
                                 classes=[
@@ -354,12 +360,13 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
 
         panel = Stack(*children, id="pipeline-status", classes=["small"])
         del children
-        if active_units or self.attrs["has_running_run"]:
-            panel.attrs["hx_get"] = f"/pipelines/{pid}/status{_qs(run_id=run_id)}"
-            panel.attrs["hx_include"] = "#step-logs [name=step]"
-            panel.attrs["hx_trigger"] = "every 2s"
+        if sse_warning is None and (active_units or self.attrs["has_running_run"]):
+            panel.attrs["sse_connect"] = (
+                f"/pipelines/{pid}/status/events{_qs(run_id=run_id, step=selected_step)}"
+            )
+            panel.attrs["sse_swap"] = "status"
             panel.attrs["hx_swap"] = "morph:outerHTML"
-            panel.attrs["hx_sync"] = "body:drop"
+            panel.attrs["attrs"] = {"sse-close": "done"}
         return panel
 
 
@@ -688,7 +695,7 @@ class StepCard(Component[NoChildren, StepCardAttrs]):
                     hx_post=f"/pipelines/{pid}/steps/{sname}/run{_qs(run_id=run_id)}",
                     hx_include="#env-form, #step-logs [name=step]",
                     hx_target="#pipeline-status",
-                    hx_swap="morph:outerHTML",
+                    hx_swap="outerHTML",
                     hx_sync="body:replace",
                 )
             )
@@ -888,6 +895,7 @@ class StepLogsPanelAttrs(Attrs):
     run_id: NotRequired[str | None]
     step_logs: NotRequired[StepLogs | None]
     message: NotRequired[str | None]
+    sse_warning: NotRequired[str | None]
     oob: NotRequired[bool]
 
 
@@ -903,10 +911,13 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
                 )
             box = Box(MessageInfo(msg), id="step-logs")
             if self.attrs.get("oob"):
-                box.attrs["hx_swap_oob"] = "morph"
+                box.attrs["hx_swap_oob"] = "outerHTML"
             return box
 
-        pid = _url_id(self.attrs["pipeline_id"])
+        pid, sse_warning = (
+            _url_id(self.attrs["pipeline_id"]),
+            self.attrs.get("sse_warning"),
+        )
         tmp = Paragraph(
             Code(
                 "  ".join(
@@ -948,6 +959,8 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
             ),
         ]
         del tmp
+        if sse_warning is not None:
+            children.append(MessageWarning(Title("Live updates paused"), sse_warning))
         if step_logs.error is not None:
             children.append(MessageWarning(Title("Read error"), step_logs.error))
         if step_logs.stdout_truncated or step_logs.stderr_truncated:
@@ -966,13 +979,13 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
         )
         box = Box(Stack(*children, classes=["small"]), id="step-logs")
         del children
-        if step_logs.status == StepStatus.RUNNING:
-            box.attrs["hx_get"] = (
-                f"/pipelines/{pid}/step-logs{_qs(run_id=step_logs.run_id, step=step_logs.step, poll='1')}"
+        if sse_warning is None and step_logs.status == StepStatus.RUNNING:
+            box.attrs["sse_connect"] = (
+                f"/pipelines/{pid}/step-logs/events{_qs(run_id=step_logs.run_id, step=step_logs.step)}"
             )
-            box.attrs["hx_trigger"] = "every 2s"
+            box.attrs["sse_swap"] = "logs"
             box.attrs["hx_swap"] = "morph:outerHTML"
-            box.attrs["hx_sync"] = "body:drop"
+            box.attrs["attrs"] = {"sse-close": "done"}
         return box
 
 
@@ -1026,14 +1039,20 @@ class JournalLine(Component[NoChildren, JournalLineAttrs]):
 class JournalPanelAttrs(Attrs):
     pipeline_id: str
     batch: NotRequired[JournalBatch | None]
+    sse_warning: NotRequired[str | None]
+    oob: NotRequired[bool]
 
 
 class JournalPanel(Component[NoChildren, JournalPanelAttrs]):
     @override
     def render(self) -> Stack:
-        pipeline_id, batch = self.attrs["pipeline_id"], self.attrs.get("batch")
+        pipeline_id, batch, sse_warning = (
+            self.attrs["pipeline_id"],
+            self.attrs.get("batch"),
+            self.attrs.get("sse_warning"),
+        )
         pid = _url_id(pipeline_id)
-        if batch is None:
+        if batch is None and sse_warning is None:
             return Stack(
                 header(
                     H3("Systemd Journal", classes=["no-block-margin"]),
@@ -1063,28 +1082,34 @@ class JournalPanel(Component[NoChildren, JournalPanelAttrs]):
                 classes=["cluster", "justify-space-between", "align-center"],
             )
         ]
-        if batch.error is not None:
+        if sse_warning is not None:
+            children.append(MessageWarning(Title("Live updates paused"), sse_warning))
+        if batch is not None and batch.error is not None:
             children.append(
                 MessageWarning(Title("journalctl unavailable"), batch.error)
             )
-        children.append(
-            pre(
-                *(
-                    (span(f"{entry.format()}\n") for entry in batch.entries)
-                    if batch.entries
-                    else (span("(no journal entries)", id="journal-empty"),)
-                ),
-                id="journal-lines",
-                classes=["code-block"],
-                sse_swap="line",
-                hx_swap="beforeend",
+        if batch is not None:
+            children.append(
+                pre(
+                    *(
+                        (span(f"{entry.format()}\n") for entry in batch.entries)
+                        if batch.entries
+                        else (span("(no journal entries)", id="journal-empty"),)
+                    ),
+                    id="journal-lines",
+                    classes=["code-block"],
+                    sse_swap="line",
+                    hx_swap="beforeend",
+                )
             )
-        )
         panel = Stack(*children, id="journal-panel", classes=["small"])
-        if batch.error is None:
+        if batch is not None and batch.error is None and sse_warning is None:
             panel.attrs["sse_connect"] = (
                 f"/pipelines/{pid}/logs/events{_qs(cursor=batch.cursor)}"
             )
+            panel.attrs["attrs"] = {"sse-close": "done"}
+        if self.attrs.get("oob"):
+            panel.attrs["hx_swap_oob"] = "outerHTML"
         return panel
 
 
@@ -1096,6 +1121,7 @@ class StatusUpdateAttrs(Attrs):
     selected_step: NotRequired[str | None]
     pipelines: tuple[PipelineView, ...]
     action_error: NotRequired[str | None]
+    sse_warning: NotRequired[str | None]
     reset_step_logs: NotRequired[bool]
     update_header: NotRequired[bool]
 
@@ -1109,7 +1135,10 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
             self.attrs["runs"],
             self.attrs.get("detail"),
         )
-        run_id = detail.run.run_id if detail is not None else None
+        run_id, selected_step = (
+            detail.run.run_id if detail is not None else None,
+            self.attrs.get("selected_step"),
+        )
         items: list[AnyChildren] = [
             StatusPanel(
                 pipeline=pipeline,
@@ -1117,13 +1146,15 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
                 has_running_run=any(r.status == RunStatus.RUN for r in runs),
                 systemd_error=units.error,
                 run_id=run_id,
+                selected_step=selected_step,
                 action_error=self.attrs.get("action_error"),
+                sse_warning=self.attrs.get("sse_warning"),
             ),
             TopologyPanel(
                 pipeline=pipeline,
                 runs=runs,
                 detail=detail,
-                selected_step=self.attrs.get("selected_step"),
+                selected_step=selected_step,
                 oob=True,
             ),
             UnitList(
@@ -1166,7 +1197,10 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
             self.attrs.get("detail"),
             self.attrs.get("step_logs"),
         )
-        run_id = detail.run.run_id if detail is not None else None
+        run_id, selected_step = (
+            detail.run.run_id if detail is not None else None,
+            step_logs.step if step_logs is not None else None,
+        )
         return main(
             Stack(
                 PipelineHeader(pipeline_id=pipeline.id, run_id=run_id),
@@ -1177,6 +1211,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                         has_running_run=any(r.status == RunStatus.RUN for r in runs),
                         systemd_error=units.error,
                         run_id=run_id,
+                        selected_step=selected_step,
                     ),
                     EnvPanel(
                         env_pairs=pipeline.default_env_pairs,
@@ -1187,7 +1222,7 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                     pipeline=pipeline,
                     runs=runs,
                     detail=detail,
-                    selected_step=step_logs.step if step_logs is not None else None,
+                    selected_step=selected_step,
                 ),
                 StepLogsPanel(
                     pipeline_id=pipeline.id,

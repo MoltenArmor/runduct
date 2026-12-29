@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "Minimal Ludic + HTMX WebUI for systemd-managed runduct pipelines"
 requires-python = ">=3.14"
 dependencies = [
+    "inotify>=0.2.10",
     "ludic[full]>=1.5.0",
     "sse-starlette>=3.3.0",
     "uvicorn",

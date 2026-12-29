@@ -1,14 +1,17 @@
 # pyright: standard
 """Stateless Ludic ASGI application factories for runduct-web and runduct-api."""
 
+import asyncio
 import base64
+import contextlib
 import hmac
 import json
 import os
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import cast, final
 from urllib.parse import parse_qs
 
 from ludic.catalog.messages import MessageDanger, Title
@@ -38,19 +41,20 @@ from runduct_web.models import (
     PipelineKind,
     PipelineView,
     RunDetailView,
+    RunStatus,
     RunView,
     StepLogs,
     StepStateView,
+    StepStatus,
     StepView,
     UnitSnapshot,
     WebConfig,
     strip_or_none,
 )
 from runduct_web.sources import (
+    PathWatcher,
+    Runduct,
     Systemd,
-    fetch_pipelines,
-    fetch_run,
-    fetch_runs,
     parse_env_mapping,
     parse_env_pairs,
     read_step_logs,
@@ -178,9 +182,39 @@ def _parse_optional_str(body: Mapping[str, object], key: str) -> str | None:
     return strip_or_none(val)
 
 
+@final
+class _SseQuota:
+    """Per-process server-side concurrency cap shared across all SSE streams."""
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._active = 0
+
+    @property
+    def limit(self) -> int:
+        return self._limit
+
+    def try_acquire(self) -> bool:
+        if self._active >= self._limit:
+            return False
+        self._active += 1
+        return True
+
+    def release(self) -> None:
+        if self._active > 0:
+            self._active -= 1
+
+    def warning_message(self) -> str:
+        return (
+            f"Live stream limit reached ({self._limit} active connections). "
+            "Close another tab or panel and click Refresh to resume."
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class _WebViews:
     cfg: WebConfig
+    runduct: Runduct
 
     @staticmethod
     def read_detail_logs(detail: RunDetailView, step: str) -> StepLogs:
@@ -193,14 +227,40 @@ class _WebViews:
             notification=state.notification if state is not None else None,
         )
 
-    def fetch_run_snapshot(
+    @classmethod
+    def render_pipeline_detail(
+        cls,
+        pipeline: PipelineView,
+        units: UnitSnapshot,
+        runs: tuple[RunView, ...],
+        detail: RunDetailView | None,
+        *,
+        step_name: str | None = None,
+    ) -> PipelineDetail:
+        return PipelineDetail(
+            pipeline=pipeline,
+            units=units,
+            runs=runs,
+            detail=detail,
+            step_logs=(
+                cls.read_detail_logs(detail, step_name)
+                if (
+                    step_name is not None
+                    and step_name in pipeline.step_map
+                    and detail is not None
+                )
+                else None
+            ),
+        )
+
+    async def fetch_run_snapshot(
         self,
         pipeline: PipelineView,
         *,
         run_id: str | None = None,
         select_latest: bool = False,
     ) -> tuple[tuple[RunView, ...], RunDetailView | None]:
-        runs = fetch_runs(self.cfg, pipeline.id)
+        runs = await self.runduct.fetch_runs(pipeline.id)
         selected_id = (
             runs[0].run_id
             if select_latest and runs
@@ -213,48 +273,49 @@ class _WebViews:
         return (
             runs,
             (
-                fetch_run(self.cfg, pipeline.id, selected_id)
+                await self.runduct.fetch_run(pipeline.id, selected_id)
                 if selected_id is not None
                 else None
             ),
         )
 
-    def fetch_pipeline(
+    async def fetch_pipeline(
         self,
         pipeline_id: str,
     ) -> tuple[tuple[PipelineView, ...], PipelineView | None]:
-        pipelines = fetch_pipelines(self.cfg)
+        pipelines = await self.runduct.fetch_pipelines()
         return pipelines, next((p for p in pipelines if p.id == pipeline_id), None)
 
-    def resolve_step(
+    async def resolve_step(
         self,
         pipeline_id: str,
         step: str,
     ) -> tuple[tuple[PipelineView, ...], PipelineView, StepView] | LudicResponse:
-        pipelines, pipeline = self.fetch_pipeline(pipeline_id)
+        pipelines, pipeline = await self.fetch_pipeline(pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
         if (step_view := pipeline.step_map.get(step)) is None:
             return _not_found(f"Unknown step {step!r} on pipeline {pipeline_id!r}")
         return pipelines, pipeline, step_view
 
-    def build_status_update(
-        self,
+    @staticmethod
+    def render_status_update(
         pipelines: tuple[PipelineView, ...],
         pipeline: PipelineView,
+        units: UnitSnapshot,
+        runs: tuple[RunView, ...],
+        detail: RunDetailView | None,
         *,
         run_id: str | None = None,
         selected_step: str | None = None,
         select_latest: bool = False,
         action_error: str | None = None,
+        sse_warning: str | None = None,
         reset_step_logs: bool = False,
     ) -> StatusUpdate:
-        runs, detail = self.fetch_run_snapshot(
-            pipeline, run_id=run_id, select_latest=select_latest
-        )
         return StatusUpdate(
             pipeline=pipeline,
-            units=Systemd.fetch_units(pipelines),
+            units=units,
             runs=runs,
             detail=detail,
             selected_step=(
@@ -269,6 +330,7 @@ class _WebViews:
             ),
             pipelines=pipelines,
             action_error=action_error,
+            sse_warning=sse_warning,
             reset_step_logs=reset_step_logs,
             update_header=(
                 select_latest
@@ -276,7 +338,39 @@ class _WebViews:
             ),
         )
 
-    def dispatch_start(
+    async def build_status_update(
+        self,
+        pipelines: tuple[PipelineView, ...],
+        pipeline: PipelineView,
+        *,
+        run_id: str | None = None,
+        selected_step: str | None = None,
+        select_latest: bool = False,
+        action_error: str | None = None,
+        sse_warning: str | None = None,
+        reset_step_logs: bool = False,
+    ) -> StatusUpdate:
+        (runs, detail), units = await asyncio.gather(
+            self.fetch_run_snapshot(
+                pipeline, run_id=run_id, select_latest=select_latest
+            ),
+            Systemd.fetch_units(pipelines),
+        )
+        return self.render_status_update(
+            pipelines,
+            pipeline,
+            units,
+            runs,
+            detail,
+            run_id=run_id,
+            selected_step=selected_step,
+            select_latest=select_latest,
+            action_error=action_error,
+            sse_warning=sse_warning,
+            reset_step_logs=reset_step_logs,
+        )
+
+    async def dispatch_start(
         self,
         pipelines: tuple[PipelineView, ...],
         pipeline: PipelineView,
@@ -290,7 +384,7 @@ class _WebViews:
         try:
             override_env = parse_env_pairs(*raw_env)
         except ValueError as exc:
-            return self.build_status_update(
+            return await self.build_status_update(
                 pipelines,
                 pipeline,
                 run_id=run_id,
@@ -299,7 +393,7 @@ class _WebViews:
             )
 
         try:
-            Systemd.start_run(
+            _ = await Systemd.start_run(
                 self.cfg,
                 pipeline,
                 step=step,
@@ -307,7 +401,7 @@ class _WebViews:
                 override_env=override_env if override_env else None,
             )
         except RuntimeError as exc:
-            return self.build_status_update(
+            return await self.build_status_update(
                 pipelines,
                 pipeline,
                 run_id=run_id,
@@ -315,39 +409,14 @@ class _WebViews:
                 action_error=str(exc),
             )
 
-        return self.build_status_update(
+        return await self.build_status_update(
             pipelines,
             pipeline,
             select_latest=True,
             reset_step_logs=True,
         )
 
-    def build_pipeline_detail(
-        self,
-        pipeline: PipelineView,
-        units: UnitSnapshot,
-        *,
-        run_id: str | None = None,
-        step_name: str | None = None,
-    ) -> PipelineDetail:
-        runs, detail = self.fetch_run_snapshot(pipeline, run_id=run_id)
-        return PipelineDetail(
-            pipeline=pipeline,
-            units=units,
-            runs=runs,
-            detail=detail,
-            step_logs=(
-                self.read_detail_logs(detail, step_name)
-                if (
-                    step_name is not None
-                    and step_name in pipeline.step_map
-                    and detail is not None
-                )
-                else None
-            ),
-        )
-
-    def build_pipeline_page(
+    async def build_pipeline_page(
         self,
         pipelines: tuple[PipelineView, ...],
         pipeline: PipelineView,
@@ -356,22 +425,101 @@ class _WebViews:
         step_name: str | None = None,
         units: UnitSnapshot | None = None,
     ) -> Page:
-        snapshot = units if units is not None else Systemd.fetch_units(pipelines)
+        if units is not None:
+            snapshot, (runs, detail) = (
+                units,
+                await self.fetch_run_snapshot(pipeline, run_id=run_id),
+            )
+        else:
+            snapshot, (runs, detail) = await asyncio.gather(
+                Systemd.fetch_units(pipelines),
+                self.fetch_run_snapshot(pipeline, run_id=run_id),
+            )
         return Page(
             UnitList(
                 pipelines=pipelines,
                 units=snapshot,
                 active_id=pipeline.id,
             ),
-            self.build_pipeline_detail(
-                pipeline, snapshot, run_id=run_id, step_name=step_name
+            self.render_pipeline_detail(
+                pipeline, snapshot, runs, detail, step_name=step_name
             ),
             title=f"{pipeline.id} — runduct",
         )
 
 
+async def poll_status(
+    views: _WebViews,
+    pipeline_id: str,
+    *,
+    run_id: str | None = None,
+    debounce: float = 0.15,
+    transition_interval: float = 0.5,
+    heartbeat_interval: float = 2.0,
+) -> AsyncGenerator[
+    tuple[
+        tuple[PipelineView, ...],
+        PipelineView,
+        UnitSnapshot,
+        tuple[RunView, ...],
+        RunDetailView | None,
+    ],
+    None,
+]:
+    """Yield live pipeline status snapshots driven by PathWatcher + fallback heartbeat until idle."""
+    with PathWatcher() as watcher:
+        while True:
+            pipelines, pipeline = await views.fetch_pipeline(pipeline_id)
+            if pipeline is None:
+                break
+            (runs, detail), units = await asyncio.gather(
+                views.fetch_run_snapshot(pipeline, run_id=run_id),
+                Systemd.fetch_units(pipelines),
+            )
+            yield pipelines, pipeline, units, runs, detail
+
+            active_units = units.for_pipeline(pipeline.id)
+            has_running_run = any(r.status == RunStatus.RUN for r in runs)
+            if not active_units and not has_running_run:
+                break
+
+            pipeline_state = views.cfg.state_base / pipeline.id
+            watch_paths: list[Path] = [
+                pipeline_state,
+                pipeline_state / "runs",
+                pipeline_state / "runs" / pipeline.id,
+                *(r.run_dir for r in runs if r.status == RunStatus.RUN),
+            ]
+            if detail is not None:
+                watch_paths.append(detail.run.run_dir)
+            watcher.sync(watch_paths)
+            del pipeline_state, watch_paths
+
+            _ = await watcher.wait(
+                debounce=debounce,
+                timeout=(
+                    transition_interval
+                    if active_units and not has_running_run
+                    else heartbeat_interval
+                ),
+            )
+
+
 class AppFactory:
     """Stateless ASGI application factories for runduct-web and runduct-api."""
+
+    @staticmethod
+    def _make_lifespan(
+        runduct: Runduct,
+    ) -> Callable[[LudicApp], AbstractAsyncContextManager[None]]:
+        @contextlib.asynccontextmanager
+        async def lifespan(_app: LudicApp) -> AsyncGenerator[None, None]:
+            try:
+                yield
+            finally:
+                await runduct.close()
+
+        return lifespan
 
     @staticmethod
     def _load_config(*, with_auth: bool) -> WebConfig:
@@ -404,6 +552,18 @@ class AppFactory:
                 auth = _parse_basic_auth(cred.read_text(encoding="utf-8"))
             del auth_file, auth_env
 
+        max_sse = 3
+        if (raw_max_sse := _getenv_safe("RUNDUCT_WEB_MAX_SSE")) is not None:
+            try:
+                max_sse = int(raw_max_sse)
+            except ValueError as exc:
+                raise ValueError(
+                    f"RUNDUCT_WEB_MAX_SSE must be a positive integer: {raw_max_sse!r}"
+                ) from exc
+            if max_sse < 1:
+                raise ValueError(f"RUNDUCT_WEB_MAX_SSE must be >= 1, got {max_sse}")
+        del raw_max_sse
+
         return WebConfig(
             pipelines_dir=pipelines_dir,
             runduct_bin=(
@@ -417,27 +577,31 @@ class AppFactory:
             .expanduser()
             .resolve(),
             auth=auth,
+            max_sse_connections=max_sse,
         )
 
     @staticmethod
     def create_web(cfg: WebConfig | None = None) -> LudicApp:
         """ASGI factory for the stateless HTMX WebUI (optional Basic Auth)."""
         cfg = AppFactory._load_config(with_auth=True) if cfg is None else cfg
-        app, views = (
+        runduct = Runduct(cfg)
+        app, views, sse_quota = (
             LudicApp(
+                lifespan=AppFactory._make_lifespan(runduct),
                 middleware=(
                     (Middleware(_BasicAuthMiddleware, auth=cfg.auth),)
                     if cfg.auth is not None
                     else None
                 ),
             ),
-            _WebViews(cfg),
+            _WebViews(cfg, runduct),
+            _SseQuota(cfg.max_sse_connections),
         )
 
         @app.get("/")
-        def index() -> Page:
+        async def index() -> Page:
             try:
-                pipelines = fetch_pipelines(cfg)
+                pipelines = await runduct.fetch_pipelines()
             except (OSError, RuntimeError, ValueError, TypeError) as exc:
                 return Page(
                     UnitList(pipelines=(), units=UnitSnapshot()),
@@ -445,39 +609,41 @@ class AppFactory:
                     title="runduct",
                 )
 
-            units = Systemd.fetch_units(pipelines)
             if not pipelines:
                 return Page(
-                    UnitList(pipelines=pipelines, units=units),
+                    UnitList(
+                        pipelines=pipelines,
+                        units=await Systemd.fetch_units(pipelines),
+                    ),
                     EmptyMain(pipelines_dir=str(cfg.pipelines_dir)),
                     title="runduct",
                 )
 
-            return views.build_pipeline_page(pipelines, pipelines[0], units=units)
+            return await views.build_pipeline_page(pipelines, pipelines[0])
 
         @app.get("/partials/units")
-        def partial_units(request: Request) -> UnitList:
-            pipelines = fetch_pipelines(cfg)
+        async def partial_units(request: Request) -> UnitList:
+            pipelines = await runduct.fetch_pipelines()
             return UnitList(
                 pipelines=pipelines,
-                units=Systemd.fetch_units(pipelines),
+                units=await Systemd.fetch_units(pipelines),
                 active_id=_get_query_param(request, "active"),
             )
 
         @app.get("/partials/env-row")
-        def partial_env_row() -> EnvRow:
+        async def partial_env_row() -> EnvRow:
             return EnvRow()
 
         @app.delete("/partials/env-row")
-        def delete_env_row() -> Response:
+        async def delete_env_row() -> Response:
             return Response(status_code=200, content="")
 
         @app.get("/pipelines/{pipeline_id}")
-        def pipeline_detail(
+        async def pipeline_detail(
             request: Request,
             pipeline_id: str,
         ) -> Page | PipelineDetail | LudicResponse:
-            pipelines, pipeline = views.fetch_pipeline(pipeline_id)
+            pipelines, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
 
@@ -486,50 +652,111 @@ class AppFactory:
                 _get_query_param(request, "step"),
             )
             if _is_fragment_request(request):
-                return views.build_pipeline_detail(
-                    pipeline,
+                units, (runs, detail) = await asyncio.gather(
                     Systemd.fetch_units((pipeline,)),
-                    run_id=run_id,
+                    views.fetch_run_snapshot(pipeline, run_id=run_id),
+                )
+                return views.render_pipeline_detail(
+                    pipeline,
+                    units,
+                    runs,
+                    detail,
                     step_name=step_name,
                 )
-            return views.build_pipeline_page(
+            return await views.build_pipeline_page(
                 pipelines, pipeline, run_id=run_id, step_name=step_name
             )
 
         @app.get("/pipelines/{pipeline_id}/topology")
-        def pipeline_topology(
+        async def pipeline_topology(
             pipeline_id: str,
         ) -> PipelineTopoContent | LudicResponse:
-            _, pipeline = views.fetch_pipeline(pipeline_id)
+            _, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
             return PipelineTopoContent(pipeline=pipeline)
 
         @app.get("/pipelines/{pipeline_id}/status")
-        def pipeline_status(
+        async def pipeline_status(
             request: Request,
             pipeline_id: str,
         ) -> StatusUpdate | LudicResponse:
-            pipelines, pipeline = views.fetch_pipeline(pipeline_id)
+            pipelines, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
-            return views.build_status_update(
+            return await views.build_status_update(
                 pipelines,
                 pipeline,
                 run_id=_get_query_param(request, "run_id"),
                 selected_step=_get_query_param(request, "step"),
             )
 
+        @app.get("/pipelines/{pipeline_id}/status/events")
+        async def pipeline_status_events(
+            request: Request,
+            pipeline_id: str,
+        ) -> EventSourceResponse | LudicResponse:
+            pipelines, pipeline = await views.fetch_pipeline(pipeline_id)
+            if pipeline is None:
+                return _not_found(f"Unknown pipeline: {pipeline_id}")
+
+            run_id, selected_step = (
+                _get_query_param(request, "run_id"),
+                _get_query_param(request, "step"),
+            )
+
+            async def stream() -> AsyncGenerator[ServerSentEvent, None]:
+                if not sse_quota.try_acquire():
+                    yield ServerSentEvent(
+                        data=(
+                            await views.build_status_update(
+                                pipelines,
+                                pipeline,
+                                run_id=run_id,
+                                selected_step=selected_step,
+                                sse_warning=sse_quota.warning_message(),
+                            )
+                        ).to_html(),
+                        event="status",
+                    )
+                    yield ServerSentEvent(data="", event="done")
+                    return
+                try:
+                    async for (
+                        cur_pipelines,
+                        cur_pipeline,
+                        units,
+                        runs,
+                        detail,
+                    ) in poll_status(views, pipeline_id, run_id=run_id):
+                        yield ServerSentEvent(
+                            data=views.render_status_update(
+                                cur_pipelines,
+                                cur_pipeline,
+                                units,
+                                runs,
+                                detail,
+                                run_id=run_id,
+                                selected_step=selected_step,
+                            ).to_html(),
+                            event="status",
+                        )
+                    yield ServerSentEvent(data="", event="done")
+                finally:
+                    sse_quota.release()
+
+            return EventSourceResponse(stream(), cleanup_timeout=2.0)
+
         @app.post("/pipelines/{pipeline_id}/start")
         async def pipeline_start(
             request: Request,
             pipeline_id: str,
         ) -> StatusUpdate | LudicResponse:
-            pipelines, pipeline = views.fetch_pipeline(pipeline_id)
+            pipelines, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
             form = await _read_form(request)
-            return views.dispatch_start(
+            return await views.dispatch_start(
                 pipelines,
                 pipeline,
                 _get_env_pairs(form),
@@ -542,7 +769,7 @@ class AppFactory:
             request: Request,
             pipeline_id: str,
         ) -> StatusUpdate | LudicResponse:
-            pipelines, pipeline = views.fetch_pipeline(pipeline_id)
+            pipelines, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
 
@@ -563,13 +790,15 @@ class AppFactory:
             else:
                 targets = tuple(
                     u.unit
-                    for u in Systemd.fetch_units((pipeline,)).for_pipeline(pipeline.id)
+                    for u in (await Systemd.fetch_units((pipeline,))).for_pipeline(
+                        pipeline.id
+                    )
                 )
 
             try:
-                Systemd.stop_units(targets)
+                await Systemd.stop_units(targets)
             except RuntimeError as exc:
-                return views.build_status_update(
+                return await views.build_status_update(
                     pipelines,
                     pipeline,
                     run_id=run_id,
@@ -577,7 +806,7 @@ class AppFactory:
                     action_error=str(exc),
                 )
 
-            return views.build_status_update(
+            return await views.build_status_update(
                 pipelines,
                 pipeline,
                 run_id=run_id,
@@ -590,7 +819,7 @@ class AppFactory:
             pipeline_id: str,
             step: str,
         ) -> StatusUpdate | LudicResponse:
-            resolved = views.resolve_step(pipeline_id, step)
+            resolved = await views.resolve_step(pipeline_id, step)
             if isinstance(resolved, LudicResponse):
                 return resolved
             pipelines, pipeline, step_view = resolved
@@ -615,14 +844,14 @@ class AppFactory:
                 and step_view.inputs
                 and resume is None
             ):
-                return views.build_status_update(
+                return await views.build_status_update(
                     pipelines,
                     pipeline,
                     selected_step=selected_step,
                     action_error=f"Step {step!r} requires upstream inputs; select a previous run first",
                 )
 
-            return views.dispatch_start(
+            return await views.dispatch_start(
                 pipelines,
                 pipeline,
                 _get_env_pairs(form),
@@ -633,11 +862,11 @@ class AppFactory:
             )
 
         @app.get("/pipelines/{pipeline_id}/step-logs")
-        def step_logs(
+        async def step_logs(
             request: Request,
             pipeline_id: str,
         ) -> StepLogsUpdate | StepLogsPanel | LudicResponse:
-            _, pipeline = views.fetch_pipeline(pipeline_id)
+            _, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
 
@@ -648,7 +877,7 @@ class AppFactory:
             if step is not None and step not in pipeline.step_map:
                 return _not_found(f"Unknown step {step!r} on pipeline {pipeline_id!r}")
 
-            runs, detail = views.fetch_run_snapshot(pipeline, run_id=run_id)
+            runs, detail = await views.fetch_run_snapshot(pipeline, run_id=run_id)
             if step is None:
                 return StepLogsUpdate(pipeline=pipeline, runs=runs, detail=detail)
 
@@ -668,13 +897,6 @@ class AppFactory:
                 )
 
             logs = views.read_detail_logs(detail, step)
-            if _get_query_param(request, "poll") == "1":
-                return StepLogsPanel(
-                    pipeline_id=pipeline.id,
-                    run_id=detail.run.run_id,
-                    step_logs=logs,
-                )
-
             return StepLogsUpdate(
                 pipeline=pipeline,
                 runs=runs,
@@ -682,40 +904,103 @@ class AppFactory:
                 step_logs=logs,
             )
 
+        @app.get("/pipelines/{pipeline_id}/step-logs/events")
+        async def step_logs_events(
+            request: Request,
+            pipeline_id: str,
+        ) -> EventSourceResponse | LudicResponse:
+            _, pipeline = await views.fetch_pipeline(pipeline_id)
+            if pipeline is None:
+                return _not_found(f"Unknown pipeline: {pipeline_id}")
+
+            run_id, step = (
+                _get_query_param(request, "run_id"),
+                _get_query_param(request, "step"),
+            )
+            if step is None or step not in pipeline.step_map:
+                return _not_found(f"Unknown step {step!r} on pipeline {pipeline_id!r}")
+            if (
+                run_id is None
+                or (detail := await runduct.fetch_run(pipeline.id, run_id)) is None
+            ):
+                return _not_found(f"Run {run_id!r} not found for {pipeline.id}")
+
+            async def stream() -> AsyncGenerator[ServerSentEvent, None]:
+                if not sse_quota.try_acquire():
+                    yield ServerSentEvent(
+                        data=StepLogsPanel(
+                            pipeline_id=pipeline.id,
+                            run_id=detail.run.run_id,
+                            step_logs=views.read_detail_logs(detail, step),
+                            sse_warning=sse_quota.warning_message(),
+                        ).to_html(),
+                        event="logs",
+                    )
+                    yield ServerSentEvent(data="", event="done")
+                    return
+                try:
+                    with PathWatcher() as watcher:
+                        cur_detail: RunDetailView | None = detail
+                        while cur_detail is not None:
+                            logs = views.read_detail_logs(cur_detail, step)
+                            yield ServerSentEvent(
+                                data=StepLogsPanel(
+                                    pipeline_id=pipeline.id,
+                                    run_id=cur_detail.run.run_id,
+                                    step_logs=logs,
+                                ).to_html(),
+                                event="logs",
+                            )
+                            if logs.status != StepStatus.RUNNING:
+                                break
+                            watcher.sync(
+                                (
+                                    cur_detail.run.run_dir,
+                                    cur_detail.run.run_dir / "logs",
+                                )
+                            )
+                            _ = await watcher.wait(debounce=0.15, timeout=2.0)
+                            cur_detail = await runduct.fetch_run(pipeline.id, run_id)
+                    yield ServerSentEvent(data="", event="done")
+                finally:
+                    sse_quota.release()
+
+            return EventSourceResponse(stream(), cleanup_timeout=2.0)
+
         @app.get("/pipelines/{pipeline_id}/steps/{step}/conf")
-        def step_conf(
+        async def step_conf(
             pipeline_id: str,
             step: str,
         ) -> StepConfContent | LudicResponse:
-            resolved = views.resolve_step(pipeline_id, step)
+            resolved = await views.resolve_step(pipeline_id, step)
             if isinstance(resolved, LudicResponse):
                 return resolved
             _, pipeline, step_view = resolved
             return StepConfContent(pipeline_kind=pipeline.kind, step=step_view)
 
         @app.get("/pipelines/{pipeline_id}/logs")
-        def pipeline_logs(
+        async def pipeline_logs(
             request: Request,
             pipeline_id: str,
         ) -> JournalPanel | LudicResponse:
             if _get_query_param(request, "closed") == "1":
                 return JournalPanel(pipeline_id=pipeline_id)
 
-            _, pipeline = views.fetch_pipeline(pipeline_id)
+            _, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
 
             return JournalPanel(
                 pipeline_id=pipeline.id,
-                batch=Systemd.fetch_journal(pipeline.journal_units),
+                batch=await Systemd.fetch_journal(pipeline.journal_units),
             )
 
         @app.get("/pipelines/{pipeline_id}/logs/events")
-        def pipeline_logs_events(
+        async def pipeline_logs_events(
             request: Request,
             pipeline_id: str,
         ) -> EventSourceResponse | LudicResponse:
-            _, pipeline = views.fetch_pipeline(pipeline_id)
+            _, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
 
@@ -724,18 +1009,33 @@ class AppFactory:
             ) or _get_query_param(request, "cursor")
 
             async def stream() -> AsyncGenerator[ServerSentEvent, None]:
-                clear_empty = cursor is None
-                async for entry in Systemd.stream_journal(
-                    pipeline.journal_units, cursor=cursor
-                ):
+                if not sse_quota.try_acquire():
                     yield ServerSentEvent(
-                        data=JournalLine(
-                            entry=entry, clear_empty=clear_empty
+                        data=JournalPanel(
+                            pipeline_id=pipeline.id,
+                            batch=await Systemd.fetch_journal(pipeline.journal_units),
+                            sse_warning=sse_quota.warning_message(),
+                            oob=True,
                         ).to_html(),
                         event="line",
-                        id=entry.cursor,
                     )
-                    clear_empty = False
+                    yield ServerSentEvent(data="", event="done")
+                    return
+                try:
+                    clear_empty = cursor is None
+                    async for entry in Systemd.stream_journal(
+                        pipeline.journal_units, cursor=cursor
+                    ):
+                        yield ServerSentEvent(
+                            data=JournalLine(
+                                entry=entry, clear_empty=clear_empty
+                            ).to_html(),
+                            event="line",
+                            id=entry.cursor,
+                        )
+                        clear_empty = False
+                finally:
+                    sse_quota.release()
 
             return EventSourceResponse(stream(), cleanup_timeout=2.0)
 
@@ -745,15 +1045,19 @@ class AppFactory:
     def create_api(cfg: WebConfig | None = None) -> LudicApp:
         """ASGI factory for the unauthenticated internal JSON REST API (/api/*)."""
         cfg = AppFactory._load_config(with_auth=False) if cfg is None else cfg
-        app, views = LudicApp(), _WebViews(cfg)
+        runduct = Runduct(cfg)
+        app, views = (
+            LudicApp(lifespan=AppFactory._make_lifespan(runduct)),
+            _WebViews(cfg, runduct),
+        )
 
         @app.get("/api/pipelines")
-        def api_list_pipelines() -> JSONResponse:
+        async def api_list_pipelines() -> JSONResponse:
             try:
-                pipelines = fetch_pipelines(cfg)
+                pipelines = await runduct.fetch_pipelines()
             except (OSError, RuntimeError, ValueError, TypeError) as exc:
                 return _api_error(str(exc), status_code=500)
-            units = Systemd.fetch_units(pipelines)
+            units = await Systemd.fetch_units(pipelines)
             return JSONResponse(
                 {
                     "pipelines": [
@@ -770,11 +1074,11 @@ class AppFactory:
             )
 
         @app.get("/api/pipelines/{pipeline_id}")
-        def api_get_pipeline(pipeline_id: str) -> JSONResponse:
-            _, pipeline = views.fetch_pipeline(pipeline_id)
+        async def api_get_pipeline(pipeline_id: str) -> JSONResponse:
+            _, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _api_error(f"Unknown pipeline: {pipeline_id}", status_code=404)
-            units = Systemd.fetch_units((pipeline,))
+            units = await Systemd.fetch_units((pipeline,))
             return JSONResponse(
                 {
                     **pipeline.to_json(),
@@ -787,7 +1091,7 @@ class AppFactory:
 
         @app.post("/api/pipelines/{pipeline_id}/run")
         async def api_run_pipeline(request: Request, pipeline_id: str) -> JSONResponse:
-            _, pipeline = views.fetch_pipeline(pipeline_id)
+            _, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _api_error(f"Unknown pipeline: {pipeline_id}", status_code=404)
             try:
@@ -830,7 +1134,7 @@ class AppFactory:
                     )
 
             try:
-                unit = Systemd.start_run(
+                unit = await Systemd.start_run(
                     cfg,
                     pipeline,
                     step=step,
@@ -851,7 +1155,7 @@ class AppFactory:
 
         @app.post("/api/pipelines/{pipeline_id}/stop")
         async def api_stop_pipeline(request: Request, pipeline_id: str) -> JSONResponse:
-            _, pipeline = views.fetch_pipeline(pipeline_id)
+            _, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _api_error(f"Unknown pipeline: {pipeline_id}", status_code=404)
             try:
@@ -871,14 +1175,14 @@ class AppFactory:
                     )
                 targets: tuple[str, ...] = (unit,)
             else:
-                snapshot = Systemd.fetch_units((pipeline,))
+                snapshot = await Systemd.fetch_units((pipeline,))
                 if snapshot.error is not None:
                     return _api_error(snapshot.error, status_code=500)
                 targets = tuple(u.unit for u in snapshot.for_pipeline(pipeline.id))
                 del snapshot
 
             try:
-                Systemd.stop_units(targets)
+                await Systemd.stop_units(targets)
             except RuntimeError as exc:
                 return _api_error(str(exc), status_code=500)
 
@@ -888,23 +1192,25 @@ class AppFactory:
             )
 
         @app.get("/api/pipelines/{pipeline_id}/runs")
-        def api_list_runs(pipeline_id: str) -> JSONResponse:
-            _, pipeline = views.fetch_pipeline(pipeline_id)
+        async def api_list_runs(pipeline_id: str) -> JSONResponse:
+            _, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _api_error(f"Unknown pipeline: {pipeline_id}", status_code=404)
             return JSONResponse(
                 {
                     "pipeline_id": pipeline.id,
-                    "runs": [r.to_json() for r in fetch_runs(cfg, pipeline.id)],
+                    "runs": [
+                        r.to_json() for r in await runduct.fetch_runs(pipeline.id)
+                    ],
                 }
             )
 
         @app.get("/api/pipelines/{pipeline_id}/runs/{run_id}")
-        def api_get_run(pipeline_id: str, run_id: str) -> JSONResponse:
-            _, pipeline = views.fetch_pipeline(pipeline_id)
+        async def api_get_run(pipeline_id: str, run_id: str) -> JSONResponse:
+            _, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _api_error(f"Unknown pipeline: {pipeline_id}", status_code=404)
-            detail = fetch_run(cfg, pipeline.id, run_id)
+            detail = await runduct.fetch_run(pipeline.id, run_id)
             if detail is None:
                 return _api_error(
                     f"Run {run_id!r} not found for {pipeline.id}",
@@ -928,12 +1234,12 @@ class AppFactory:
             )
 
         @app.get("/api/pipelines/{pipeline_id}/runs/{run_id}/steps/{step}/logs")
-        def api_get_step_logs(
+        async def api_get_step_logs(
             pipeline_id: str,
             run_id: str,
             step: str,
         ) -> JSONResponse:
-            _, pipeline = views.fetch_pipeline(pipeline_id)
+            _, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _api_error(f"Unknown pipeline: {pipeline_id}", status_code=404)
             if step not in pipeline.step_map:
@@ -941,7 +1247,7 @@ class AppFactory:
                     f"Unknown step {step!r} on pipeline {pipeline.id!r}",
                     status_code=404,
                 )
-            detail = fetch_run(cfg, pipeline.id, run_id)
+            detail = await runduct.fetch_run(pipeline.id, run_id)
             if detail is None:
                 return _api_error(
                     f"Run {run_id!r} not found for {pipeline.id}",
