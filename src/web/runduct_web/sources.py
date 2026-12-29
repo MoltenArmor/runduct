@@ -1,12 +1,14 @@
 # pyright: standard
 """Subprocess and read-only file adapters (system-level systemd & runduct CLI)."""
 
+import asyncio
+import contextlib
 import json
 import os
 import re
 import subprocess
 from collections import defaultdict
-from collections.abc import Generator, Iterable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Generator, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
@@ -224,15 +226,55 @@ class Systemd:
                 or f"journalctl exited with {proc.returncode}",
             )
 
-        records = [
-            cast(JournalRecord, cast(object, json.loads(line)))
+        entries = tuple(
+            JournalEntry.from_record(
+                cast(JournalRecord, cast(object, json.loads(line)))
+            )
             for line in proc.stdout.splitlines()
             if line.strip()
-        ]
-        return JournalBatch(
-            entries=tuple(JournalEntry.from_record(r) for r in records),
-            cursor=records[-1]["__CURSOR"] if records else cursor,
         )
+        return JournalBatch(
+            entries=entries,
+            cursor=entries[-1].cursor if entries else cursor,
+        )
+
+    @staticmethod
+    async def stream_journal(
+        units: tuple[str, ...],
+        *,
+        cursor: str | None = None,
+    ) -> AsyncGenerator[JournalEntry, None]:
+        """Follow pipeline logs via `journalctl -f --output=json`."""
+        if not units:
+            return
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "journalctl",
+                "--system",
+                "--no-pager",
+                "--output=json",
+                "-f",
+                *(arg for u in units for arg in ("-u", u)),
+                *((f"--after-cursor={cursor}",) if cursor is not None else ("-n", "0")),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                limit=1024 * 1024,
+            )
+        except OSError:
+            return
+        assert proc.stdout is not None
+        try:
+            while raw := await proc.stdout.readline():
+                if not (line := raw.decode("utf-8", errors="replace").strip()):
+                    continue
+                yield JournalEntry.from_record(
+                    cast(JournalRecord, cast(object, json.loads(line)))
+                )
+        finally:
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+            await proc.wait()
 
 
 def _collect_env(

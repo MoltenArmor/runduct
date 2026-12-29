@@ -461,6 +461,7 @@ class StepLogs:
 class JournalEntry:
     ts: str
     message: str | None
+    cursor: str | None = None
 
     @staticmethod
     def _format_ts(raw_us: str) -> str:
@@ -479,6 +480,7 @@ class JournalEntry:
         return cls(
             ts=cls._format_ts(raw["__REALTIME_TIMESTAMP"]),
             message=cls._decode_message(raw.get("MESSAGE")),
+            cursor=raw["__CURSOR"],
         )
 
     def format(self) -> str:

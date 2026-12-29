@@ -19,7 +19,7 @@ ConditionPathIsDirectory=/<path-to>/pipelines
 
 [Service]
 Type=exec
-ExecStart=/<path-to>/uvicorn --factory runduct_web.app:AppFactory.create_web --fd 3
+ExecStart=/<path-to>/uvicorn --factory runduct_web.app:AppFactory.create_web --fd 3 --timeout-graceful-shutdown 3
 Environment=PYTHONUNBUFFERED=1
 Environment=RUNDUCT_PIPELINES_DIR=/<path-to>/pipelines
 Environment=RUNDUCT_BIN=/<path-to>/runduct

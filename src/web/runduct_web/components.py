@@ -39,6 +39,7 @@ from ludic.html import (
     main,
     pre,
     script,
+    span,
 )
 from ludic.html import (
     input as html_input,
@@ -50,6 +51,7 @@ from runduct_web.layout import TopologyLayout
 from runduct_web.models import (
     ActiveState,
     JournalBatch,
+    JournalEntry,
     PipelineKind,
     PipelineView,
     RunDetailView,
@@ -1007,33 +1009,23 @@ class StepLogsUpdate(Component[NoChildren, StepLogsUpdateAttrs]):
         )
 
 
-class JournalPollerAttrs(Attrs):
-    pipeline_id: str
-    cursor: NotRequired[str | None]
-    is_busy: bool
-    oob: NotRequired[bool]
+class JournalLineAttrs(Attrs):
+    entry: JournalEntry
+    clear_empty: NotRequired[bool]
 
 
-class JournalPoller(Component[NoChildren, JournalPollerAttrs]):
+class JournalLine(Component[NoChildren, JournalLineAttrs]):
     @override
-    def render(self) -> div:
-        el = div(id="journal-poller")
-        if self.attrs["is_busy"]:
-            el.attrs["hx_get"] = (
-                f"/pipelines/{_url_id(self.attrs['pipeline_id'])}/logs{_qs(poll='1', cursor=self.attrs.get('cursor'))}"
-            )
-            el.attrs["hx_trigger"] = "every 2s"
-            el.attrs["hx_swap"] = "outerHTML"
-            el.attrs["hx_sync"] = "body:drop"
-        if self.attrs.get("oob"):
-            el.attrs["hx_swap_oob"] = "outerHTML"
-        return el
+    def render(self) -> span | Blank[span]:
+        line = span(f"{self.attrs['entry'].format()}\n")
+        if self.attrs.get("clear_empty"):
+            return Blank(line, span(id="journal-empty", hx_swap_oob="delete"))
+        return line
 
 
 class JournalPanelAttrs(Attrs):
     pipeline_id: str
     batch: NotRequired[JournalBatch | None]
-    is_busy: NotRequired[bool]
 
 
 class JournalPanel(Component[NoChildren, JournalPanelAttrs]):
@@ -1076,49 +1068,24 @@ class JournalPanel(Component[NoChildren, JournalPanelAttrs]):
                 MessageWarning(Title("journalctl unavailable"), batch.error)
             )
         children.append(
-            CodeBlock(
-                batch.format() if batch.entries else "(no journal entries)",
-                id="journal-lines",
-                remove_whitespaces=False,
-            )
-        )
-        children.append(
-            JournalPoller(
-                pipeline_id=pipeline_id,
-                cursor=batch.cursor,
-                is_busy=bool(self.attrs.get("is_busy")),
-            )
-        )
-        return Stack(*children, id="journal-panel", classes=["small"])
-
-
-class JournalPollResultAttrs(Attrs):
-    pipeline_id: str
-    batch: JournalBatch
-    is_busy: bool
-    had_cursor: bool
-
-
-class JournalPollResult(Component[NoChildren, JournalPollResultAttrs]):
-    @override
-    def render(self) -> JournalPoller | Blank[AnyChildren]:
-        batch = self.attrs["batch"]
-        poller = JournalPoller(
-            pipeline_id=self.attrs["pipeline_id"],
-            cursor=batch.cursor,
-            is_busy=self.attrs["is_busy"],
-        )
-        if not batch.entries:
-            return poller
-        had_cursor = self.attrs["had_cursor"]
-        return Blank(
-            poller,
             pre(
-                ("\n" if had_cursor else "") + batch.format(),
+                *(
+                    (span(f"{entry.format()}\n") for entry in batch.entries)
+                    if batch.entries
+                    else (span("(no journal entries)", id="journal-empty"),)
+                ),
                 id="journal-lines",
-                hx_swap_oob="beforeend" if had_cursor else "innerHTML",
-            ),
+                classes=["code-block"],
+                sse_swap="line",
+                hx_swap="beforeend",
+            )
         )
+        panel = Stack(*children, id="journal-panel", classes=["small"])
+        if batch.error is None:
+            panel.attrs["sse_connect"] = (
+                f"/pipelines/{pid}/logs/events{_qs(cursor=batch.cursor)}"
+            )
+        return panel
 
 
 class StatusUpdateAttrs(Attrs):
@@ -1129,7 +1096,6 @@ class StatusUpdateAttrs(Attrs):
     selected_step: NotRequired[str | None]
     pipelines: tuple[PipelineView, ...]
     action_error: NotRequired[str | None]
-    wake_journal: NotRequired[bool]
     reset_step_logs: NotRequired[bool]
     update_header: NotRequired[bool]
 
@@ -1178,14 +1144,6 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
         if self.attrs.get("reset_step_logs"):
             items.append(
                 StepLogsPanel(pipeline_id=pipeline.id, run_id=run_id, oob=True)
-            )
-        if self.attrs.get("wake_journal"):
-            items.append(
-                JournalPoller(
-                    pipeline_id=pipeline.id,
-                    is_busy=True,
-                    oob=True,
-                )
             )
         return Blank(*items)
 
@@ -1287,12 +1245,13 @@ class Page(ComponentStrict[AnyChildren, AnyChildren, PageAttrs]):
                         ),
                     ),
                     classes=["transparent"],
-                    hx_ext="morph",
+                    hx_ext="morph, sse",
                 ),
                 script(src="https://unpkg.com/htmx.org@latest"),
                 script(
                     src="https://unpkg.com/idiomorph@latest/dist/idiomorph-ext.min.js"
                 ),
+                script(src="https://unpkg.com/htmx-ext-sse@2/sse.js"),
                 htmx_enabled=False,
             ),
         )

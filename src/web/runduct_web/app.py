@@ -5,7 +5,7 @@ import base64
 import hmac
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -14,6 +14,7 @@ from urllib.parse import parse_qs
 from ludic.catalog.messages import MessageDanger, Title
 from ludic.web import LudicApp, LudicResponse, Request
 from ludic.web.responses import Response
+from sse_starlette import EventSourceResponse, ServerSentEvent
 from starlette.datastructures import Headers
 from starlette.middleware import Middleware
 from starlette.responses import JSONResponse
@@ -22,8 +23,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from runduct_web.components import (
     EmptyMain,
     EnvRow,
+    JournalLine,
     JournalPanel,
-    JournalPollResult,
     Page,
     PipelineDetail,
     PipelineTopoContent,
@@ -246,7 +247,6 @@ class _WebViews:
         selected_step: str | None = None,
         select_latest: bool = False,
         action_error: str | None = None,
-        wake_journal: bool = False,
         reset_step_logs: bool = False,
     ) -> StatusUpdate:
         runs, detail = self.fetch_run_snapshot(
@@ -269,7 +269,6 @@ class _WebViews:
             ),
             pipelines=pipelines,
             action_error=action_error,
-            wake_journal=wake_journal,
             reset_step_logs=reset_step_logs,
             update_header=(
                 select_latest
@@ -320,7 +319,6 @@ class _WebViews:
             pipelines,
             pipeline,
             select_latest=True,
-            wake_journal=True,
             reset_step_logs=True,
         )
 
@@ -584,7 +582,6 @@ class AppFactory:
                 pipeline,
                 run_id=run_id,
                 selected_step=selected_step,
-                wake_journal=bool(targets),
             )
 
         @app.post("/pipelines/{pipeline_id}/steps/{step}/run")
@@ -700,7 +697,7 @@ class AppFactory:
         def pipeline_logs(
             request: Request,
             pipeline_id: str,
-        ) -> JournalPanel | JournalPollResult | LudicResponse:
+        ) -> JournalPanel | LudicResponse:
             if _get_query_param(request, "closed") == "1":
                 return JournalPanel(pipeline_id=pipeline_id)
 
@@ -708,21 +705,39 @@ class AppFactory:
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
 
-            is_busy = bool(Systemd.fetch_units((pipeline,)).for_pipeline(pipeline.id))
-            if _get_query_param(request, "poll") == "1":
-                cursor = _get_query_param(request, "cursor")
-                return JournalPollResult(
-                    pipeline_id=pipeline.id,
-                    batch=Systemd.fetch_journal(pipeline.journal_units, cursor=cursor),
-                    is_busy=is_busy,
-                    had_cursor=cursor is not None,
-                )
-
             return JournalPanel(
                 pipeline_id=pipeline.id,
                 batch=Systemd.fetch_journal(pipeline.journal_units),
-                is_busy=is_busy,
             )
+
+        @app.get("/pipelines/{pipeline_id}/logs/events")
+        def pipeline_logs_events(
+            request: Request,
+            pipeline_id: str,
+        ) -> EventSourceResponse | LudicResponse:
+            _, pipeline = views.fetch_pipeline(pipeline_id)
+            if pipeline is None:
+                return _not_found(f"Unknown pipeline: {pipeline_id}")
+
+            cursor = strip_or_none(
+                request.headers.get("last-event-id")
+            ) or _get_query_param(request, "cursor")
+
+            async def event_stream() -> AsyncGenerator[ServerSentEvent, None]:
+                clear_empty = cursor is None
+                async for entry in Systemd.stream_journal(
+                    pipeline.journal_units, cursor=cursor
+                ):
+                    yield ServerSentEvent(
+                        data=JournalLine(
+                            entry=entry, clear_empty=clear_empty
+                        ).to_html(),
+                        event="line",
+                        id=entry.cursor,
+                    )
+                    clear_empty = False
+
+            return EventSourceResponse(event_stream(), cleanup_timeout=2.0)
 
         return app
 
