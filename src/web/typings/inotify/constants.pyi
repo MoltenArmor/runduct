@@ -1,0 +1,7 @@
+IN_MODIFY: int
+IN_CLOSE_WRITE: int
+IN_CREATE: int
+IN_MOVED_TO: int
+IN_DELETE: int
+IN_DELETE_SELF: int
+IN_ALL_EVENTS: int

@@ -52,9 +52,11 @@ class SidecarError(RuntimeError):
     def __init__(self, code: str, parameters: JSON) -> None:
         self.code = code
         self.parameters = parameters
-        detail = parameters.get("detail") if isinstance(parameters, dict) else None
         super().__init__(
-            f"{code}: {detail}" if isinstance(detail, str) else f"{code}: {parameters}"
+            f"{code}: {detail}"
+            if isinstance(parameters, dict)
+            and isinstance(detail := parameters.get("detail"), str)
+            else f"{code}: {parameters}"
         )
 
 
@@ -162,9 +164,6 @@ class AsyncSidecar:
             asyncio.get_running_loop().create_future(),
             next(self._id),
         )
-        payload = (
-            json.dumps({"id": id_, "method": method, "parameters": params}) + "\n"
-        ).encode("utf-8")
 
         try:
             async with asyncio.timeout(timeout):
@@ -177,7 +176,14 @@ class AsyncSidecar:
                         raise RuntimeError("Failed to open sidecar stdin")
                     self._pending[id_] = fut
                     try:
-                        proc.stdin.write(payload)
+                        proc.stdin.write(
+                            (
+                                json.dumps(
+                                    {"id": id_, "method": method, "parameters": params}
+                                )
+                                + "\n"
+                            ).encode("utf-8")
+                        )
                         await proc.stdin.drain()
                     except OSError as exc:
                         if self._proc is proc and self._err is None:
@@ -403,15 +409,21 @@ class Systemd:
                 ),
                 stderr.strip() or f"systemd-run exited with {returncode}",
             )
-            detail = next(
-                (
-                    line
-                    for line in reversed(lines)
-                    if line.startswith("runduct: error:")
-                ),
-                lines[-1] if lines else None,
+            raise RuntimeError(
+                f"{detail} ({err})"
+                if (
+                    detail := next(
+                        (
+                            line
+                            for line in reversed(lines)
+                            if line.startswith("runduct: error:")
+                        ),
+                        lines[-1] if lines else None,
+                    )
+                )
+                is not None
+                else err
             )
-            raise RuntimeError(f"{detail} ({err})" if detail is not None else err)
         return unit
 
     @staticmethod
@@ -633,7 +645,7 @@ class PathWatcher:
     """Thin asyncio directory watcher backed by PyInotify (`inotify`)."""
 
     def __init__(self) -> None:
-        self._inotify = Inotify(block_duration_s=0.1)  # pyright: ignore[reportArgumentType]
+        self._inotify = Inotify(block_duration_s=0.1)
         self._watched: set[Path] = set()
         self._closed = threading.Event()
 
@@ -658,13 +670,12 @@ class PathWatcher:
                 self._watched.add(path)
 
     def _poll(self, *, debounce: float, timeout: float | None) -> bool:
-        inotify, deadline, debounce_until = (
-            self._inotify,
+        deadline, debounce_until = (
             time.monotonic() + timeout if timeout is not None else None,
             None,
         )
         try:
-            for ev in inotify.event_gen(yield_nones=True, terminal_events=()):
+            for ev in self._inotify.event_gen(yield_nones=True, terminal_events=()):
                 if self._closed.is_set():
                     return False
                 now = time.monotonic()
@@ -672,8 +683,8 @@ class PathWatcher:
                     _, type_names, path, _ = ev
                     if "IN_IGNORED" in type_names:
                         self._watched.discard(Path(path))
-                        with contextlib.suppress(OSError, InotifyError):
-                            inotify.remove_watch(path, superficial=True)
+                        with contextlib.suppress(AttributeError, OSError, InotifyError):
+                            self._inotify.remove_watch(path, superficial=True)
                     if debounce_until is None:
                         debounce_until = now + debounce
                     if now >= debounce_until:
@@ -683,7 +694,7 @@ class PathWatcher:
                     return True
                 if deadline is not None and now >= deadline:
                     return debounce_until is not None
-        except OSError, InotifyError:
+        except AttributeError, OSError, InotifyError:
             return False
         return debounce_until is not None
 
