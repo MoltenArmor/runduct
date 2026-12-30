@@ -554,7 +554,7 @@ class AppFactory:
                 auth = _parse_basic_auth(cred.read_text(encoding="utf-8"))
             del auth_file, auth_env
 
-        max_sse = 3
+        max_sse = 5
         if (raw_max_sse := _getenv_safe("RUNDUCT_WEB_MAX_SSE")) is not None:
             try:
                 max_sse = int(raw_max_sse)
