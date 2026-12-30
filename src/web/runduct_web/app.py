@@ -190,10 +190,6 @@ class _SseQuota:
         self._limit = limit
         self._active = 0
 
-    @property
-    def limit(self) -> int:
-        return self._limit
-
     def try_acquire(self) -> bool:
         if self._active >= self._limit:
             return False
@@ -466,7 +462,7 @@ async def poll_status(
     ],
     None,
 ]:
-    """Yield live pipeline status snapshots driven by PathWatcher + fallback heartbeat until idle."""
+    """Yield live pipeline status snapshots driven by PathWatcher + heartbeat until idle."""
     with PathWatcher() as watcher:
         while True:
             pipelines, pipeline = await views.fetch_pipeline(pipeline_id)
@@ -478,22 +474,24 @@ async def poll_status(
             )
             yield pipelines, pipeline, units, runs, detail
 
-            active_units = units.for_pipeline(pipeline.id)
-            has_running_run = any(r.status == RunStatus.RUN for r in runs)
+            active_units, has_running_run = (
+                units.for_pipeline(pipeline.id),
+                any(r.status == RunStatus.RUN for r in runs),
+            )
             if not active_units and not has_running_run:
                 break
 
             pipeline_state = views.cfg.state_base / pipeline.id
-            watch_paths: list[Path] = [
-                pipeline_state,
-                pipeline_state / "runs",
-                pipeline_state / "runs" / pipeline.id,
-                *(r.run_dir for r in runs if r.status == RunStatus.RUN),
-            ]
-            if detail is not None:
-                watch_paths.append(detail.run.run_dir)
-            watcher.sync(watch_paths)
-            del pipeline_state, watch_paths
+            watcher.sync(
+                (
+                    pipeline_state,
+                    pipeline_state / "runs",
+                    pipeline_state / "runs" / pipeline.id,
+                    *(r.run_dir for r in runs if r.status == RunStatus.RUN),
+                    *((detail.run.run_dir,) if detail is not None else ()),
+                )
+            )
+            del pipeline_state
 
             _ = await watcher.wait(
                 debounce=debounce,
@@ -896,12 +894,11 @@ class AppFactory:
                     ),
                 )
 
-            logs = views.read_detail_logs(detail, step)
             return StepLogsUpdate(
                 pipeline=pipeline,
                 runs=runs,
                 detail=detail,
-                step_logs=logs,
+                step_logs=views.read_detail_logs(detail, step),
             )
 
         @app.get("/pipelines/{pipeline_id}/step-logs/events")
@@ -1210,8 +1207,7 @@ class AppFactory:
             _, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _api_error(f"Unknown pipeline: {pipeline_id}", status_code=404)
-            detail = await runduct.fetch_run(pipeline.id, run_id)
-            if detail is None:
+            if (detail := await runduct.fetch_run(pipeline.id, run_id)) is None:
                 return _api_error(
                     f"Run {run_id!r} not found for {pipeline.id}",
                     status_code=404,
@@ -1247,8 +1243,7 @@ class AppFactory:
                     f"Unknown step {step!r} on pipeline {pipeline.id!r}",
                     status_code=404,
                 )
-            detail = await runduct.fetch_run(pipeline.id, run_id)
-            if detail is None:
+            if (detail := await runduct.fetch_run(pipeline.id, run_id)) is None:
                 return _api_error(
                     f"Run {run_id!r} not found for {pipeline.id}",
                     status_code=404,

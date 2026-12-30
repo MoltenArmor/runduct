@@ -15,24 +15,16 @@ from collections.abc import AsyncGenerator, Generator, Iterable, Mapping, Sequen
 from pathlib import Path
 from typing import Self, cast, final
 
-try:
-    from inotify import constants as _ic  # pyright: ignore[reportMissingImports]
-    from inotify.adapters import Inotify  # pyright: ignore[reportMissingImports]
-    from inotify.calls import InotifyError  # pyright: ignore[reportMissingImports]
-
-    _WATCH_MASK = (
-        _ic.IN_MODIFY
-        | _ic.IN_CLOSE_WRITE
-        | _ic.IN_CREATE
-        | _ic.IN_MOVED_TO
-        | _ic.IN_DELETE
-        | _ic.IN_DELETE_SELF
-    )
-    del _ic
-except ImportError:
-    Inotify = None
-    InotifyError = OSError
-    _WATCH_MASK = 0
+from inotify.adapters import Inotify
+from inotify.calls import InotifyError
+from inotify.constants import (
+    IN_CLOSE_WRITE,
+    IN_CREATE,
+    IN_DELETE,
+    IN_DELETE_SELF,
+    IN_MODIFY,
+    IN_MOVED_TO,
+)
 
 from runduct_web.models import (
     JournalBatch,
@@ -127,8 +119,7 @@ class AsyncSidecar:
                 stderr=sys.stderr,
                 limit=self._limit,
             )
-            self._proc = proc
-            self._reader = asyncio.create_task(self._read(proc))
+            self._proc, self._reader = proc, asyncio.create_task(self._read(proc))
         return self
 
     async def _read(self, proc: asyncio.subprocess.Process) -> None:
@@ -145,12 +136,8 @@ class AsyncSidecar:
                 if (fut := self._pending.pop(resp_id, None)) is None or fut.done():
                     continue
                 if "error" in resp:
-                    code = resp["error"]
                     fut.set_exception(
-                        SidecarError(
-                            code if isinstance(code, str) else str(code),
-                            resp.get("parameters"),
-                        )
+                        SidecarError(str(resp["error"]), resp.get("parameters"))
                     )
                 else:
                     fut.set_result(resp["parameters"])
@@ -171,8 +158,10 @@ class AsyncSidecar:
         **params: JSON,
     ) -> JSON:
         _ = await self.start()
-        fut: asyncio.Future[JSON] = asyncio.get_running_loop().create_future()
-        id_ = next(self._id)
+        fut, id_ = (
+            asyncio.get_running_loop().create_future(),
+            next(self._id),
+        )
         payload = (
             json.dumps({"id": id_, "method": method, "parameters": params}) + "\n"
         ).encode("utf-8")
@@ -250,7 +239,7 @@ class Runduct:
                 pipeline_dir=pipeline_id,
                 state_root=str(self._cfg.state_base / pipeline_id),
             )
-        except (OSError, RuntimeError):
+        except OSError, RuntimeError:
             return ()
         if not isinstance(resp, dict) or not isinstance(
             items := resp.get("runs"), list
@@ -274,7 +263,7 @@ class Runduct:
                 run_id=run_id,
                 state_root=str(self._cfg.state_base / pipeline_id),
             )
-        except (OSError, RuntimeError):
+        except OSError, RuntimeError:
             return None
         if not isinstance(resp, dict):
             return None
@@ -407,11 +396,11 @@ class Systemd:
         if returncode != 0:
             batch = await cls.fetch_journal((unit,), lines=10)
             lines, err = (
-                [
+                tuple(
                     msg
                     for e in batch.entries
                     if e.message is not None and (msg := e.message.strip())
-                ],
+                ),
                 stderr.strip() or f"systemd-run exited with {returncode}",
             )
             detail = next(
@@ -641,42 +630,39 @@ def read_step_logs(
 
 @final
 class PathWatcher:
-    """Thin asyncio directory watcher backed by PyInotify (`inotify`) on Linux with timer fallback."""
+    """Thin asyncio directory watcher backed by PyInotify (`inotify`)."""
 
     def __init__(self) -> None:
-        self._inotify = None
+        self._inotify = Inotify(block_duration_s=0.1)  # pyright: ignore[reportArgumentType]
         self._watched: set[Path] = set()
         self._closed = threading.Event()
 
-    @property
-    def is_native(self) -> bool:
-        return self._inotify is not None
-
-    def open(self) -> Self:
-        if self._inotify is None and Inotify is not None:
-            self._inotify = Inotify(block_duration_s=0.1)
-            self._closed.clear()
-        return self
-
     def sync(self, paths: Iterable[Path]) -> None:
         """Synchronize watched directories to the currently existing subset of `paths`."""
-        if (inotify := self._inotify) is None:
-            return
         target = {p for p in paths if p.is_dir()}
-        for old in tuple(self._watched - target):
+        for old in self._watched - target:
             self._watched.discard(old)
             with contextlib.suppress(OSError, InotifyError):
-                inotify.remove_watch(str(old))
+                self._inotify.remove_watch(str(old))
         for path in target - self._watched:
             with contextlib.suppress(OSError, InotifyError):
-                inotify.add_watch(str(path), _WATCH_MASK)
+                self._inotify.add_watch(
+                    str(path),
+                    IN_MODIFY
+                    | IN_CLOSE_WRITE
+                    | IN_CREATE
+                    | IN_MOVED_TO
+                    | IN_DELETE
+                    | IN_DELETE_SELF,
+                )
                 self._watched.add(path)
 
-    def _poll_once(self, *, debounce: float, timeout: float | None) -> bool:
-        if (inotify := self._inotify) is None:
-            return False
-        deadline = time.monotonic() + timeout if timeout is not None else None
-        debounce_until: float | None = None
+    def _poll(self, *, debounce: float, timeout: float | None) -> bool:
+        inotify, deadline, debounce_until = (
+            self._inotify,
+            time.monotonic() + timeout if timeout is not None else None,
+            None,
+        )
         try:
             for ev in inotify.event_gen(yield_nones=True, terminal_events=()):
                 if self._closed.is_set():
@@ -697,7 +683,7 @@ class PathWatcher:
                     return True
                 if deadline is not None and now >= deadline:
                     return debounce_until is not None
-        except (OSError, InotifyError):
+        except OSError, InotifyError:
             return False
         return debounce_until is not None
 
@@ -708,20 +694,16 @@ class PathWatcher:
         timeout: float | None = None,
     ) -> bool:
         """Wait for a watched filesystem event (with debounce) or timeout; returns True on event."""
-        if self._inotify is None:
-            await asyncio.sleep(timeout if timeout is not None else 1.0)
-            return False
-        return await asyncio.to_thread(
-            self._poll_once, debounce=debounce, timeout=timeout
-        )
+        return await asyncio.to_thread(self._poll, debounce=debounce, timeout=timeout)
 
     def close(self) -> None:
         self._closed.set()
-        self._inotify = None
+        if hasattr(self, "_inotify"):
+            del self._inotify
         self._watched = set()
 
     def __enter__(self) -> Self:
-        return self.open()
+        return self
 
     def __exit__(self, *_: object) -> None:
         self.close()

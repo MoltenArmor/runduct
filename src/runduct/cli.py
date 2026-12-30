@@ -381,12 +381,11 @@ def prune_pipeline(
         raise ValueError("--keep N is required when pruning by pipeline ID")
 
     removed = prune_runs(pipeline_id, keep_n, state_root=state)
-    remaining = len(load_runs(pipeline_id, state_root=state))
     return {
         "pipeline_id": pipeline_id,
         "keep": keep_n,
         "removed": [*removed],
-        "remaining": remaining,
+        "remaining": len(load_runs(pipeline_id, state_root=state)),
     }
 
 
