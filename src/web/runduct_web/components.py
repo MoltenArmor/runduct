@@ -272,11 +272,12 @@ class StatusPanelAttrs(Attrs):
     selected_step: NotRequired[str | None]
     action_error: NotRequired[str | None]
     sse_warning: NotRequired[str | None]
+    inner: NotRequired[bool]
 
 
 class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
     @override
-    def render(self) -> Stack:
+    def render(self) -> Stack | Blank[AnyChildren]:
         pipeline, active_units, run_id, selected_step, sse_warning = (
             self.attrs["pipeline"],
             self.attrs["active_units"],
@@ -358,6 +359,8 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
         )
         del meta_items
 
+        if self.attrs.get("inner"):
+            return Blank(*children)
         panel = Stack(*children, id="pipeline-status", classes=["small"])
         del children
         if sse_warning is None and (active_units or self.attrs["has_running_run"]):
@@ -365,7 +368,7 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
                 f"/pipelines/{pid}/status/events{_qs(run_id=run_id, step=selected_step)}"
             )
             panel.attrs["sse_swap"] = "status"
-            panel.attrs["hx_swap"] = "morph:outerHTML"
+            panel.attrs["hx_swap"] = "morph:innerHTML"
             panel.attrs["attrs"] = {"sse-close": "done"}
         return panel
 
@@ -897,11 +900,12 @@ class StepLogsPanelAttrs(Attrs):
     message: NotRequired[str | None]
     sse_warning: NotRequired[str | None]
     oob: NotRequired[bool]
+    inner: NotRequired[bool]
 
 
 class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
     @override
-    def render(self) -> Box:
+    def render(self) -> Box | Stack:
         if (step_logs := self.attrs.get("step_logs")) is None:
             if (msg := self.attrs.get("message")) is None:
                 msg = (
@@ -977,14 +981,18 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
                 StreamLogBox(text=step_logs.stderr),
             )
         )
-        box = Box(Stack(*children, classes=["small"]), id="step-logs")
+        body = Stack(*children, classes=["small"])
         del children
+        if self.attrs.get("inner"):
+            return body
+        box = Box(body, id="step-logs")
+        del body
         if sse_warning is None and step_logs.status == StepStatus.RUNNING:
             box.attrs["sse_connect"] = (
                 f"/pipelines/{pid}/step-logs/events{_qs(run_id=step_logs.run_id, step=step_logs.step)}"
             )
             box.attrs["sse_swap"] = "logs"
-            box.attrs["hx_swap"] = "morph:outerHTML"
+            box.attrs["hx_swap"] = "morph:innerHTML"
             box.attrs["attrs"] = {"sse-close": "done"}
         return box
 
@@ -1124,6 +1132,7 @@ class StatusUpdateAttrs(Attrs):
     sse_warning: NotRequired[str | None]
     reset_step_logs: NotRequired[bool]
     update_header: NotRequired[bool]
+    inner: NotRequired[bool]
 
 
 class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
@@ -1149,6 +1158,7 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
                 selected_step=selected_step,
                 action_error=self.attrs.get("action_error"),
                 sse_warning=self.attrs.get("sse_warning"),
+                inner=bool(self.attrs.get("inner")),
             ),
             TopologyPanel(
                 pipeline=pipeline,
@@ -1284,7 +1294,7 @@ class Page(ComponentStrict[AnyChildren, AnyChildren, PageAttrs]):
                 ),
                 script(src="https://unpkg.com/htmx.org@latest"),
                 script(
-                    src="https://unpkg.com/idiomorph@latest/dist/idiomorph-ext.min.js"
+                    src="https://unpkg.com/idiomorph@0.9.0/dist/idiomorph-ext.min.js"
                 ),
                 script(src="https://unpkg.com/htmx-ext-sse@2/sse.js"),
                 htmx_enabled=False,

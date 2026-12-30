@@ -308,6 +308,7 @@ class _WebViews:
         action_error: str | None = None,
         sse_warning: str | None = None,
         reset_step_logs: bool = False,
+        inner: bool = False,
     ) -> StatusUpdate:
         return StatusUpdate(
             pipeline=pipeline,
@@ -332,6 +333,7 @@ class _WebViews:
                 select_latest
                 or (detail.run.run_id if detail is not None else None) != run_id
             ),
+            inner=inner,
         )
 
     async def build_status_update(
@@ -345,6 +347,7 @@ class _WebViews:
         action_error: str | None = None,
         sse_warning: str | None = None,
         reset_step_logs: bool = False,
+        inner: bool = False,
     ) -> StatusUpdate:
         (runs, detail), units = await asyncio.gather(
             self.fetch_run_snapshot(
@@ -364,6 +367,7 @@ class _WebViews:
             action_error=action_error,
             sse_warning=sse_warning,
             reset_step_logs=reset_step_logs,
+            inner=inner,
         )
 
     async def dispatch_start(
@@ -713,6 +717,7 @@ class AppFactory:
                                 run_id=run_id,
                                 selected_step=selected_step,
                                 sse_warning=sse_quota.warning_message(),
+                                inner=True,
                             )
                         ).to_html(),
                         event="status",
@@ -736,6 +741,7 @@ class AppFactory:
                                 detail,
                                 run_id=run_id,
                                 selected_step=selected_step,
+                                inner=True,
                             ).to_html(),
                             event="status",
                         )
@@ -930,6 +936,7 @@ class AppFactory:
                             run_id=detail.run.run_id,
                             step_logs=views.read_detail_logs(detail, step),
                             sse_warning=sse_quota.warning_message(),
+                            inner=True,
                         ).to_html(),
                         event="logs",
                     )
@@ -945,6 +952,7 @@ class AppFactory:
                                     pipeline_id=pipeline.id,
                                     run_id=cur_detail.run.run_id,
                                     step_logs=logs,
+                                    inner=True,
                                 ).to_html(),
                                 event="logs",
                             )
