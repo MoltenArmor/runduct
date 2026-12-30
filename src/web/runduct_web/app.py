@@ -34,7 +34,6 @@ from runduct_web.components import (
     StatusUpdate,
     StepConfContent,
     StepLogsPanel,
-    TopologyPanel,
     UnitList,
 )
 from runduct_web.models import (
@@ -86,16 +85,6 @@ async def _read_form(request: Request) -> Mapping[str, tuple[str, ...]]:
             keep_blank_values=True,
         ).items()
     }
-
-
-def _get_request_param(
-    request: Request,
-    form: Mapping[str, tuple[str, ...]],
-    name: str,
-) -> str | None:
-    if (vals := form.get(name)) and (v := vals[0].strip()):
-        return v
-    return _get_query_param(request, name)
 
 
 def _get_env_pairs(
@@ -302,7 +291,6 @@ class _WebViews:
         detail: RunDetailView | None,
         *,
         run_id: str | None = None,
-        selected_step: str | None = None,
         select_latest: bool = False,
         action_error: str | None = None,
         sse_warning: str | None = None,
@@ -314,16 +302,6 @@ class _WebViews:
             units=units,
             runs=runs,
             detail=detail,
-            selected_step=(
-                selected_step
-                if (
-                    not reset_step_logs
-                    and detail is not None
-                    and selected_step is not None
-                    and selected_step in pipeline.step_map
-                )
-                else None
-            ),
             pipelines=pipelines,
             action_error=action_error,
             sse_warning=sse_warning,
@@ -341,7 +319,6 @@ class _WebViews:
         pipeline: PipelineView,
         *,
         run_id: str | None = None,
-        selected_step: str | None = None,
         select_latest: bool = False,
         action_error: str | None = None,
         sse_warning: str | None = None,
@@ -361,7 +338,6 @@ class _WebViews:
             runs,
             detail,
             run_id=run_id,
-            selected_step=selected_step,
             select_latest=select_latest,
             action_error=action_error,
             sse_warning=sse_warning,
@@ -378,7 +354,6 @@ class _WebViews:
         step: str | None = None,
         resume: str | None = None,
         run_id: str | None = None,
-        selected_step: str | None = None,
     ) -> StatusUpdate:
         try:
             override_env = parse_env_pairs(*raw_env)
@@ -387,7 +362,6 @@ class _WebViews:
                 pipelines,
                 pipeline,
                 run_id=run_id,
-                selected_step=selected_step,
                 action_error=str(exc),
             )
 
@@ -404,7 +378,6 @@ class _WebViews:
                 pipelines,
                 pipeline,
                 run_id=run_id,
-                selected_step=selected_step,
                 action_error=str(exc),
             )
 
@@ -689,7 +662,6 @@ class AppFactory:
                 pipelines,
                 pipeline,
                 run_id=_get_query_param(request, "run_id"),
-                selected_step=_get_query_param(request, "step"),
             )
 
         @app.get("/pipelines/{pipeline_id}/status/events")
@@ -701,10 +673,7 @@ class AppFactory:
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
 
-            run_id, selected_step = (
-                _get_query_param(request, "run_id"),
-                _get_query_param(request, "step"),
-            )
+            run_id = _get_query_param(request, "run_id")
 
             async def stream() -> AsyncGenerator[ServerSentEvent, None]:
                 if not sse_quota.try_acquire():
@@ -714,7 +683,6 @@ class AppFactory:
                                 pipelines,
                                 pipeline,
                                 run_id=run_id,
-                                selected_step=selected_step,
                                 sse_warning=sse_quota.warning_message(),
                                 inner=True,
                             )
@@ -739,7 +707,6 @@ class AppFactory:
                                 runs,
                                 detail,
                                 run_id=run_id,
-                                selected_step=selected_step,
                                 inner=True,
                             ).to_html(),
                             event="status",
@@ -764,7 +731,6 @@ class AppFactory:
                 pipeline,
                 _get_env_pairs(form),
                 run_id=_get_query_param(request, "run_id"),
-                selected_step=_get_request_param(request, form, "step"),
             )
 
         @app.post("/pipelines/{pipeline_id}/stop")
@@ -776,10 +742,7 @@ class AppFactory:
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
 
-            run_id, selected_step = (
-                _get_query_param(request, "run_id"),
-                _get_request_param(request, await _read_form(request), "step"),
-            )
+            run_id = _get_query_param(request, "run_id")
             if (unit := _get_query_param(request, "unit")) is not None:
                 if not pipeline.matches_unit(unit):
                     return (
@@ -805,7 +768,6 @@ class AppFactory:
                     pipelines,
                     pipeline,
                     run_id=run_id,
-                    selected_step=selected_step,
                     action_error=str(exc),
                 )
 
@@ -813,7 +775,6 @@ class AppFactory:
                 pipelines,
                 pipeline,
                 run_id=run_id,
-                selected_step=selected_step,
             )
 
         @app.post("/pipelines/{pipeline_id}/steps/{step}/run")
@@ -837,10 +798,9 @@ class AppFactory:
                     400,
                 )
 
-            form = await _read_form(request)
-            run_id, selected_step = (
+            form, run_id = (
+                await _read_form(request),
                 _get_query_param(request, "run_id"),
-                _get_request_param(request, form, "step"),
             )
             resume = run_id if pipeline.kind is PipelineKind.ARTIFACT else None
             if (
@@ -851,7 +811,6 @@ class AppFactory:
                 return await views.build_status_update(
                     pipelines,
                     pipeline,
-                    selected_step=selected_step,
                     action_error=f"Step {step!r} requires upstream inputs; select a previous run first",
                 )
 
@@ -862,14 +821,13 @@ class AppFactory:
                 step=step,
                 resume=resume,
                 run_id=run_id,
-                selected_step=selected_step,
             )
 
         @app.get("/pipelines/{pipeline_id}/step-logs")
         async def step_logs(
             request: Request,
             pipeline_id: str,
-        ) -> list[StepLogsPanel | TopologyPanel] | _ErrorResponse:
+        ) -> StepLogsPanel | _ErrorResponse:
             _, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
@@ -881,42 +839,26 @@ class AppFactory:
             if step is not None and step not in pipeline.step_map:
                 return _not_found(f"Unknown step {step!r} on pipeline {pipeline_id!r}")
 
-            runs, detail = await views.fetch_run_snapshot(pipeline, run_id=run_id)
             if step is None:
-                step_logs_view, message = None, None
-            elif detail is None:
-                step_logs_view, message = (
-                    None,
-                    (
-                        f"Run {run_id!r} not found for {pipeline.id}."
-                        if run_id is not None
-                        else (
-                            f"No recorded runs yet for {pipeline.id}."
-                            if not runs
-                            else None
-                        )
+                return StepLogsPanel(pipeline_id=pipeline.id, run_id=run_id)
+            if run_id is None:
+                runs = await runduct.fetch_runs(pipeline.id)
+                return StepLogsPanel(
+                    pipeline_id=pipeline.id,
+                    message=(
+                        f"No recorded runs yet for {pipeline.id}." if not runs else None
                     ),
                 )
-            else:
-                step_logs_view, message = views.read_detail_logs(detail, step), None
-
-            return [
-                StepLogsPanel(
+            if (detail := await runduct.fetch_run(pipeline.id, run_id)) is None:
+                return StepLogsPanel(
                     pipeline_id=pipeline.id,
-                    run_id=detail.run.run_id if detail is not None else None,
-                    step_logs=step_logs_view,
-                    message=message,
-                ),
-                TopologyPanel(
-                    pipeline=pipeline,
-                    runs=runs,
-                    detail=detail,
-                    selected_step=step_logs_view.step
-                    if step_logs_view is not None
-                    else None,
-                    oob=True,
-                ),
-            ]
+                    message=f"Run {run_id!r} not found for {pipeline.id}.",
+                )
+            return StepLogsPanel(
+                pipeline_id=pipeline.id,
+                run_id=detail.run.run_id,
+                step_logs=views.read_detail_logs(detail, step),
+            )
 
         @app.get("/pipelines/{pipeline_id}/step-logs/events")
         async def step_logs_events(
