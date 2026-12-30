@@ -15,7 +15,7 @@ from typing import cast, final
 from urllib.parse import parse_qs
 
 from ludic.catalog.messages import MessageDanger, Title
-from ludic.web import LudicApp, LudicResponse, Request
+from ludic.web import LudicApp, Request
 from ludic.web.responses import Response
 from sse_starlette import EventSourceResponse, ServerSentEvent
 from starlette.datastructures import Headers
@@ -34,7 +34,7 @@ from runduct_web.components import (
     StatusUpdate,
     StepConfContent,
     StepLogsPanel,
-    StepLogsUpdate,
+    TopologyPanel,
     UnitList,
 )
 from runduct_web.models import (
@@ -59,6 +59,8 @@ from runduct_web.sources import (
     parse_env_pairs,
     read_step_logs,
 )
+
+type _ErrorResponse = tuple[MessageDanger, int]
 
 
 def _getenv_safe(name: str) -> str | None:
@@ -105,11 +107,8 @@ def _get_env_pairs(
     )
 
 
-def _not_found(detail: str) -> LudicResponse:
-    return LudicResponse(
-        MessageDanger(Title("Not found"), detail),
-        status_code=404,
-    )
+def _not_found(detail: str) -> _ErrorResponse:
+    return MessageDanger(Title("Not found"), detail), 404
 
 
 def _api_error(detail: str, *, status_code: int) -> JSONResponse:
@@ -286,7 +285,7 @@ class _WebViews:
         self,
         pipeline_id: str,
         step: str,
-    ) -> tuple[tuple[PipelineView, ...], PipelineView, StepView] | LudicResponse:
+    ) -> tuple[tuple[PipelineView, ...], PipelineView, StepView] | _ErrorResponse:
         pipelines, pipeline = await self.fetch_pipeline(pipeline_id)
         if pipeline is None:
             return _not_found(f"Unknown pipeline: {pipeline_id}")
@@ -637,14 +636,14 @@ class AppFactory:
             return EnvRow()
 
         @app.delete("/partials/env-row")
-        async def delete_env_row() -> Response:
-            return Response(status_code=200, content="")
+        async def delete_env_row() -> None:
+            return None
 
         @app.get("/pipelines/{pipeline_id}")
         async def pipeline_detail(
             request: Request,
             pipeline_id: str,
-        ) -> Page | PipelineDetail | LudicResponse:
+        ) -> Page | PipelineDetail | _ErrorResponse:
             pipelines, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
@@ -672,7 +671,7 @@ class AppFactory:
         @app.get("/pipelines/{pipeline_id}/topology")
         async def pipeline_topology(
             pipeline_id: str,
-        ) -> PipelineTopoContent | LudicResponse:
+        ) -> PipelineTopoContent | _ErrorResponse:
             _, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
@@ -682,7 +681,7 @@ class AppFactory:
         async def pipeline_status(
             request: Request,
             pipeline_id: str,
-        ) -> StatusUpdate | LudicResponse:
+        ) -> StatusUpdate | _ErrorResponse:
             pipelines, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
@@ -697,7 +696,7 @@ class AppFactory:
         async def pipeline_status_events(
             request: Request,
             pipeline_id: str,
-        ) -> EventSourceResponse | LudicResponse:
+        ) -> EventSourceResponse | _ErrorResponse:
             pipelines, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
@@ -755,7 +754,7 @@ class AppFactory:
         async def pipeline_start(
             request: Request,
             pipeline_id: str,
-        ) -> StatusUpdate | LudicResponse:
+        ) -> StatusUpdate | _ErrorResponse:
             pipelines, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
@@ -772,7 +771,7 @@ class AppFactory:
         async def pipeline_stop(
             request: Request,
             pipeline_id: str,
-        ) -> StatusUpdate | LudicResponse:
+        ) -> StatusUpdate | _ErrorResponse:
             pipelines, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
@@ -783,12 +782,12 @@ class AppFactory:
             )
             if (unit := _get_query_param(request, "unit")) is not None:
                 if not pipeline.matches_unit(unit):
-                    return LudicResponse(
+                    return (
                         MessageDanger(
                             Title("Invalid unit"),
                             f"Unit {unit!r} does not belong to {pipeline.id}",
                         ),
-                        status_code=400,
+                        400,
                     )
                 targets: tuple[str, ...] = (unit,)
             else:
@@ -822,19 +821,20 @@ class AppFactory:
             request: Request,
             pipeline_id: str,
             step: str,
-        ) -> StatusUpdate | LudicResponse:
-            resolved = await views.resolve_step(pipeline_id, step)
-            if isinstance(resolved, LudicResponse):
-                return resolved
-            pipelines, pipeline, step_view = resolved
+        ) -> StatusUpdate | _ErrorResponse:
+            match await views.resolve_step(pipeline_id, step):
+                case (MessageDanger(), int()) as err:
+                    return err
+                case (pipelines, pipeline, step_view):
+                    pass
 
             if pipeline.kind is PipelineKind.STREAM:
-                return LudicResponse(
+                return (
                     MessageDanger(
                         Title("Invalid action"),
                         "stream pipelines do not support single-step execution",
                     ),
-                    status_code=400,
+                    400,
                 )
 
             form = await _read_form(request)
@@ -869,7 +869,7 @@ class AppFactory:
         async def step_logs(
             request: Request,
             pipeline_id: str,
-        ) -> StepLogsUpdate | StepLogsPanel | LudicResponse:
+        ) -> list[StepLogsPanel | TopologyPanel] | _ErrorResponse:
             _, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
@@ -883,13 +883,11 @@ class AppFactory:
 
             runs, detail = await views.fetch_run_snapshot(pipeline, run_id=run_id)
             if step is None:
-                return StepLogsUpdate(pipeline=pipeline, runs=runs, detail=detail)
-
-            if detail is None:
-                return StepLogsUpdate(
-                    pipeline=pipeline,
-                    runs=runs,
-                    message=(
+                step_logs_view, message = None, None
+            elif detail is None:
+                step_logs_view, message = (
+                    None,
+                    (
                         f"Run {run_id!r} not found for {pipeline.id}."
                         if run_id is not None
                         else (
@@ -899,19 +897,32 @@ class AppFactory:
                         )
                     ),
                 )
+            else:
+                step_logs_view, message = views.read_detail_logs(detail, step), None
 
-            return StepLogsUpdate(
-                pipeline=pipeline,
-                runs=runs,
-                detail=detail,
-                step_logs=views.read_detail_logs(detail, step),
-            )
+            return [
+                StepLogsPanel(
+                    pipeline_id=pipeline.id,
+                    run_id=detail.run.run_id if detail is not None else None,
+                    step_logs=step_logs_view,
+                    message=message,
+                ),
+                TopologyPanel(
+                    pipeline=pipeline,
+                    runs=runs,
+                    detail=detail,
+                    selected_step=step_logs_view.step
+                    if step_logs_view is not None
+                    else None,
+                    oob=True,
+                ),
+            ]
 
         @app.get("/pipelines/{pipeline_id}/step-logs/events")
         async def step_logs_events(
             request: Request,
             pipeline_id: str,
-        ) -> EventSourceResponse | LudicResponse:
+        ) -> EventSourceResponse | _ErrorResponse:
             _, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
@@ -976,18 +987,18 @@ class AppFactory:
         async def step_conf(
             pipeline_id: str,
             step: str,
-        ) -> StepConfContent | LudicResponse:
-            resolved = await views.resolve_step(pipeline_id, step)
-            if isinstance(resolved, LudicResponse):
-                return resolved
-            _, pipeline, step_view = resolved
-            return StepConfContent(pipeline_kind=pipeline.kind, step=step_view)
+        ) -> StepConfContent | _ErrorResponse:
+            match await views.resolve_step(pipeline_id, step):
+                case (MessageDanger(), int()) as err:
+                    return err
+                case (_, pipeline, step_view):
+                    return StepConfContent(pipeline_kind=pipeline.kind, step=step_view)
 
         @app.get("/pipelines/{pipeline_id}/logs")
         async def pipeline_logs(
             request: Request,
             pipeline_id: str,
-        ) -> JournalPanel | LudicResponse:
+        ) -> JournalPanel | _ErrorResponse:
             if _get_query_param(request, "closed") == "1":
                 return JournalPanel(pipeline_id=pipeline_id)
 
@@ -1004,7 +1015,7 @@ class AppFactory:
         async def pipeline_logs_events(
             request: Request,
             pipeline_id: str,
-        ) -> EventSourceResponse | LudicResponse:
+        ) -> EventSourceResponse | _ErrorResponse:
             _, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
