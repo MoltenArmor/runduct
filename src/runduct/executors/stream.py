@@ -201,7 +201,7 @@ def run_stream(
                             name = future_to_step[fut]
                             step_to_result[name] = result = fut.result()
                             if (
-                                result.status is not StepStatus.SUCCEEDED
+                                result.status is not StepStatus.OK
                                 and spec.fail_fast
                                 and not aborted
                             ):

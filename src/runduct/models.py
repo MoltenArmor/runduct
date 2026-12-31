@@ -23,7 +23,7 @@ class PipelineKind(StrEnum):
 
 class StepStatus(StrEnum):
     RUNNING = "running"
-    SUCCEEDED = "succeeded"
+    OK = "ok"
     CACHED = "cached"
     FAILED = "failed"
     TIMED_OUT = "timed_out"
@@ -31,9 +31,9 @@ class StepStatus(StrEnum):
 
 
 class RunStatus(StrEnum):
-    RUN = "run"
+    RUNNING = "running"
     OK = "ok"
-    FAIL = "fail"
+    FAILED = "failed"
 
 
 class Event(StrEnum):

@@ -106,14 +106,14 @@ class PipelineKind(StrEnum):
 
 
 class RunStatus(StrEnum):
-    RUN = "run"
+    RUNNING = "running"
     OK = "ok"
-    FAIL = "fail"
+    FAILED = "failed"
 
 
 class StepStatus(StrEnum):
     RUNNING = "running"
-    SUCCEEDED = "succeeded"
+    OK = "ok"
     CACHED = "cached"
     FAILED = "failed"
     TIMED_OUT = "timed_out"
@@ -342,7 +342,7 @@ class RunView:
     def resolve_duration(self, *, now: datetime | None = None) -> float | None:
         if self.duration is not None:
             return self.duration
-        if self.status != RunStatus.RUN or self.started_at is None:
+        if self.status != RunStatus.RUNNING or self.started_at is None:
             return None
         try:
             started = datetime.fromisoformat(self.started_at)

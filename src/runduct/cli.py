@@ -360,7 +360,7 @@ def main() -> None:
             parser.error("--sidecar cannot be combined with a subcommand")
         del parser, sub, s
         _run_sidecar()
-        return None
+        return
     if args.command is None:
         parser.print_help()
         sys.exit(2)

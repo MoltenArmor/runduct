@@ -600,7 +600,7 @@ def _load_summary(pipeline_id: str, run_dir: Path) -> RunSummary:
         status=(
             status
             if status is not None
-            else (RunStatus.RUN if alive else RunStatus.FAIL)
+            else (RunStatus.RUNNING if alive else RunStatus.FAILED)
         ),
         started_at=started_at,
         finished_at=finished_at,
@@ -679,7 +679,7 @@ def _load_detail(pipeline_id: str, run_dir: Path) -> RunDetail:
     final_status = (
         run_status
         if run_status is not None
-        else (RunStatus.RUN if alive else RunStatus.FAIL)
+        else (RunStatus.RUNNING if alive else RunStatus.FAILED)
     )
     return RunDetail(
         summary=RunSummary(
@@ -696,7 +696,8 @@ def _load_detail(pipeline_id: str, run_dir: Path) -> RunDetail:
             name: StepState(
                 status=(
                     StepStatus.FAILED
-                    if final_status is not RunStatus.RUN and st is StepStatus.RUNNING
+                    if final_status is not RunStatus.RUNNING
+                    and st is StepStatus.RUNNING
                     else st
                 ),
                 duration=step_to_duration.get(name),

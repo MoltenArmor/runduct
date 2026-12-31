@@ -32,6 +32,8 @@ from ludic.catalog.pages import Body, Head, HtmlPage
 from ludic.catalog.typography import Code, CodeBlock, Paragraph
 from ludic.components import Blank, Component, ComponentStrict
 from ludic.html import (
+    br,
+    button,
     dialog,
     div,
     header,
@@ -96,9 +98,9 @@ def _run_button_cls(status: str, *, selected: bool = False) -> type[Button]:
     match status:
         case RunStatus.OK:
             return ButtonSuccess
-        case RunStatus.FAIL:
+        case RunStatus.FAILED:
             return ButtonDanger
-        case RunStatus.RUN:
+        case RunStatus.RUNNING:
             return ButtonInfo
         case _:
             return Button
@@ -106,7 +108,7 @@ def _run_button_cls(status: str, *, selected: bool = False) -> type[Button]:
 
 def _step_button_cls(status: str | None) -> type[Button]:
     match status:
-        case StepStatus.SUCCEEDED:
+        case StepStatus.OK:
             return ButtonSuccess
         case StepStatus.FAILED | StepStatus.TIMED_OUT:
             return ButtonDanger
@@ -797,13 +799,20 @@ class TopologyPanel(Component[NoChildren, TopologyPanelAttrs]):
             runs_section: tuple[AnyChildren | None, ...] = (
                 Grid(
                     *(
-                        _run_button_cls(r.status, selected=(r.run_id == run_id))(
+                        button(
+                            r.run_id,
+                            br(),
                             (
-                                f"{r.run_id} [{r.status.upper()} · {_format_duration(d)}]"
+                                f"[{r.status.upper()} · {_format_duration(d)}]"
                                 if (d := run_id_to_duration.get(r.run_id)) is not None
-                                else f"{r.run_id} [{r.status.upper()}]"
+                                else f"[{r.status.upper()}]"
                             ),
-                            classes=["small"],
+                            classes=[
+                                "small",
+                                *_run_button_cls(
+                                    r.status, selected=(r.run_id == run_id)
+                                ).classes,
+                            ],
                             hx_get=f"/pipelines/{pid}{_qs(run_id=None if r.run_id == run_id else r.run_id)}",
                             hx_target="#main",
                             hx_swap="outerHTML",
@@ -1090,7 +1099,7 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
             StatusPanel(
                 pipeline=pipeline,
                 active_units=units.for_pipeline(pipeline.id),
-                has_running_run=any(r.status == RunStatus.RUN for r in runs),
+                has_running_run=any(r.status == RunStatus.RUNNING for r in runs),
                 systemd_error=units.error,
                 run_id=run_id,
                 action_error=self.attrs.get("action_error"),
@@ -1147,7 +1156,9 @@ class PipelineDetail(Component[NoChildren, PipelineDetailAttrs]):
                     StatusPanel(
                         pipeline=pipeline,
                         active_units=units.for_pipeline(pipeline.id),
-                        has_running_run=any(r.status == RunStatus.RUN for r in runs),
+                        has_running_run=any(
+                            r.status == RunStatus.RUNNING for r in runs
+                        ),
                         systemd_error=units.error,
                         run_id=run_id,
                     ),

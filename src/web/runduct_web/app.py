@@ -423,7 +423,7 @@ async def poll_status(
 
             active_units, has_running_run = (
                 units.for_pipeline(pipeline.id),
-                any(r.status == RunStatus.RUN for r in runs),
+                any(r.status == RunStatus.RUNNING for r in runs),
             )
             if not active_units and not has_running_run:
                 break
@@ -434,7 +434,7 @@ async def poll_status(
                     pipeline_state,
                     pipeline_state / "runs",
                     pipeline_state / "runs" / pipeline.id,
-                    *(r.run_dir for r in runs if r.status == RunStatus.RUN),
+                    *(r.run_dir for r in runs if r.status == RunStatus.RUNNING),
                     *((detail.run.run_dir,) if detail is not None else ()),
                 )
             )

@@ -55,7 +55,7 @@ BASE_ENV_KEYS = frozenset(
         "CREDENTIALS_DIRECTORY",
     }
 )
-OK_STATUSES = frozenset({StepStatus.SUCCEEDED, StepStatus.CACHED})
+OK_STATUSES = frozenset({StepStatus.OK, StepStatus.CACHED})
 
 
 def _format_human(event: Event, fields: Mapping[str, JSON]) -> str:
@@ -328,7 +328,7 @@ def wait_proc(
     except subprocess.TimeoutExpired:
         killpg_many((proc,))
         return StepStatus.TIMED_OUT, None
-    return (StepStatus.SUCCEEDED if rc == 0 else StepStatus.FAILED), rc
+    return (StepStatus.OK if rc == 0 else StepStatus.FAILED), rc
 
 
 def finish_step(
@@ -419,7 +419,7 @@ def run_step(
                     ctrl.stop()
                     status, rc = StepStatus.FAILED, proc.returncode
 
-        if status is StepStatus.SUCCEEDED or ctrl.is_stopped:
+        if status is StepStatus.OK or ctrl.is_stopped:
             break
 
         if attempt <= step.retries:
@@ -594,7 +594,7 @@ def execute_run(
                 or (spec.kind is PipelineKind.STREAM and len(steps) == len(spec.steps))
             )
             and all(r.status in OK_STATUSES for r in steps)
-            else RunStatus.FAIL,
+            else RunStatus.FAILED,
         )
         sink.emit(
             Event.RUN_FINISHED,
