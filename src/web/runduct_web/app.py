@@ -561,6 +561,31 @@ class AppFactory:
                 active_id=_get_query_param(request, "active"),
             )
 
+        @app.get("/partials/units/events")
+        async def partial_units_events(request: Request) -> EventSourceResponse:
+            active_id = _get_query_param(request, "active")
+
+            async def render() -> str:
+                pipelines = await runduct.fetch_pipelines()
+                return UnitList(
+                    pipelines=pipelines,
+                    units=await Systemd.fetch_units(pipelines),
+                    active_id=active_id,
+                    inner=True,
+                ).to_html()
+
+            async def stream() -> AsyncGenerator[ServerSentEvent, None]:
+                prev = await render()
+                yield ServerSentEvent(data=prev, event="units")
+                while True:
+                    await asyncio.sleep(2.0)
+                    cur = await render()
+                    if cur != prev:
+                        prev = cur
+                        yield ServerSentEvent(data=cur, event="units")
+
+            return EventSourceResponse(stream(), cleanup_timeout=2.0)
+
         @app.get("/partials/env-row")
         async def partial_env_row() -> EnvRow:
             return EnvRow()

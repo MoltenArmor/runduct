@@ -161,6 +161,7 @@ class UnitListAttrs(Attrs):
     units: UnitSnapshot
     active_id: NotRequired[str | None]
     oob: NotRequired[bool]
+    inner: NotRequired[bool]
 
 
 def _format_unit_badge(pipeline: PipelineView, units: UnitSnapshot) -> str:
@@ -175,37 +176,39 @@ def _format_unit_badge(pipeline: PipelineView, units: UnitSnapshot) -> str:
 
 class UnitList(Component[NoChildren, UnitListAttrs]):
     @override
-    def render(self) -> Box:
+    def render(self) -> Box | Stack:
         pipelines, units, active_id = (
             self.attrs["pipelines"],
             self.attrs["units"],
             self.attrs.get("active_id"),
         )
-        return Box(
-            Stack(
-                H3("Pipelines"),
-                (
-                    Navigation(
-                        *(
-                            NavItem(
-                                f"{p.id} [{_format_unit_badge(p, units)}]",
-                                to=f"/pipelines/{_url_id(p.id)}",
-                                active=(p.id == active_id),
-                            )
-                            for p in pipelines
+        content = Stack(
+            H3("Pipelines"),
+            (
+                Navigation(
+                    *(
+                        NavItem(
+                            f"{p.id} [{_format_unit_badge(p, units)}]",
+                            to=f"/pipelines/{_url_id(p.id)}",
+                            active=(p.id == active_id),
                         )
+                        for p in pipelines
                     )
-                    if pipelines
-                    else Paragraph("No pipelines found.")
-                ),
-                classes=["small"],
+                )
+                if pipelines
+                else Paragraph("No pipelines found.")
             ),
+            classes=["small"],
+        )
+        if self.attrs.get("inner"):
+            return content
+        return Box(
+            content,
             id="unit-list",
-            hx_get=f"/partials/units{_qs(active=active_id)}",
-            hx_trigger="every 5s",
-            hx_swap="morph:outerHTML",
+            sse_connect=f"/partials/units/events{_qs(active=active_id)}",
+            sse_swap="units",
+            hx_swap="morph:innerHTML",
             hx_swap_oob="morph" if self.attrs.get("oob") else None,
-            hx_sync="body:drop",
         )
 
 
