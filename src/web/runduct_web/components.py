@@ -172,8 +172,8 @@ def _format_unit_badge(pipeline: PipelineView, units: UnitSnapshot) -> str:
     if not (n := len(units.for_pipeline(pipeline.id))):
         return "IDLE"
     if pipeline.concurrency is not None:
-        return f"{n}/{pipeline.concurrency} RUN"
-    return f"{n} RUN"
+        return f"{n}/{pipeline.concurrency} RUNNING"
+    return f"{n} RUNNING"
 
 
 class UnitList(Component[NoChildren, UnitListAttrs]):
