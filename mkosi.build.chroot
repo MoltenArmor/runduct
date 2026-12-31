@@ -15,7 +15,7 @@ mkdir -p \
     "$DESTDIR/var/cache/runduct"
 mv /opt/runduct/.venv "$DESTDIR/opt/runduct/.venv"
 
-openssl req -x509 -newkey ed25519 -noenc \
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
     -days 3650 \
     -subj "/CN=runduct" \
     -addext "subjectAltName=DNS:localhost,DNS:*.local,IP:127.0.0.1" \
