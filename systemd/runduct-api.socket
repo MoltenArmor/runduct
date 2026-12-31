@@ -8,7 +8,7 @@
 #
 # Usage:
 #   cp systemd/runduct-api.socket systemd/runduct-api.service /etc/systemd/system/
-#   # Edit /<path-to>/uvicorn, /<path-to>/runduct, and /<path-to>/pipelines
+#   # Edit /<path-to>/hypercorn, /<path-to>/runduct, and /<path-to>/pipelines
 #   systemctl daemon-reload
 #   systemctl enable --now runduct-api.socket
 

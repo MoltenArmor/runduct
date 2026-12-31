@@ -261,18 +261,16 @@ class StatusPanelAttrs(Attrs):
     systemd_error: NotRequired[str | None]
     run_id: NotRequired[str | None]
     action_error: NotRequired[str | None]
-    sse_warning: NotRequired[str | None]
     inner: NotRequired[bool]
 
 
 class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
     @override
     def render(self) -> Stack | Blank[AnyChildren]:
-        pipeline, active_units, run_id, sse_warning = (
+        pipeline, active_units, run_id = (
             self.attrs["pipeline"],
             self.attrs["active_units"],
             self.attrs.get("run_id"),
-            self.attrs.get("sse_warning"),
         )
         pid = _url_id(pipeline.id)
 
@@ -322,11 +320,6 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
                 else None
             ),
             (
-                MessageWarning(Title("Live updates paused"), sse_warning)
-                if sse_warning is not None
-                else None
-            ),
-            (
                 Box(
                     Stack(
                         *(
@@ -364,9 +357,7 @@ class StatusPanel(Component[NoChildren, StatusPanelAttrs]):
 
         if self.attrs.get("inner"):
             return Blank(*children)
-        sse_active = sse_warning is None and bool(
-            active_units or self.attrs["has_running_run"]
-        )
+        sse_active = bool(active_units or self.attrs["has_running_run"])
         return Stack(
             *children,
             id="pipeline-status",
@@ -903,7 +894,6 @@ class StepLogsPanelAttrs(Attrs):
     run_id: NotRequired[str | None]
     step_logs: NotRequired[StepLogs | None]
     message: NotRequired[str | None]
-    sse_warning: NotRequired[str | None]
     oob: NotRequired[bool]
     inner: NotRequired[bool]
 
@@ -924,10 +914,7 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
                 hx_swap_oob="outerHTML" if self.attrs.get("oob") else None,
             )
 
-        pid, sse_warning = (
-            _url_id(self.attrs["pipeline_id"]),
-            self.attrs.get("sse_warning"),
-        )
+        pid = _url_id(self.attrs["pipeline_id"])
         body = Stack(
             header(
                 H3(f"Step: {step_logs.step}", classes=["no-block-margin"]),
@@ -964,9 +951,6 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
                 else None,
                 classes=["align-center", "small"],
             ),
-            MessageWarning(Title("Live updates paused"), sse_warning)
-            if sse_warning is not None
-            else None,
             MessageWarning(Title("Read error"), step_logs.error)
             if step_logs.error is not None
             else None,
@@ -981,7 +965,7 @@ class StepLogsPanel(Component[NoChildren, StepLogsPanelAttrs]):
         )
         if self.attrs.get("inner"):
             return body
-        live = sse_warning is None and step_logs.status == StepStatus.RUNNING
+        live = step_logs.status == StepStatus.RUNNING
         return Box(
             body,
             id="step-logs",
@@ -1013,20 +997,17 @@ class JournalLine(Component[NoChildren, JournalLineAttrs]):
 class JournalPanelAttrs(Attrs):
     pipeline_id: str
     batch: NotRequired[JournalBatch | None]
-    sse_warning: NotRequired[str | None]
-    oob: NotRequired[bool]
 
 
 class JournalPanel(Component[NoChildren, JournalPanelAttrs]):
     @override
     def render(self) -> Stack:
-        pipeline_id, batch, sse_warning = (
+        pipeline_id, batch = (
             self.attrs["pipeline_id"],
             self.attrs.get("batch"),
-            self.attrs.get("sse_warning"),
         )
         pid = _url_id(pipeline_id)
-        if batch is None and sse_warning is None:
+        if batch is None:
             return Stack(
                 header(
                     H3("Systemd Journal", classes=["no-block-margin"]),
@@ -1043,7 +1024,7 @@ class JournalPanel(Component[NoChildren, JournalPanelAttrs]):
                 classes=["small"],
             )
 
-        live = batch is not None and batch.error is None and sse_warning is None
+        live = batch.error is None
         return Stack(
             header(
                 H3("Systemd Journal", classes=["no-block-margin"]),
@@ -1056,11 +1037,8 @@ class JournalPanel(Component[NoChildren, JournalPanelAttrs]):
                 ),
                 classes=["cluster", "justify-space-between", "align-center"],
             ),
-            MessageWarning(Title("Live updates paused"), sse_warning)
-            if sse_warning is not None
-            else None,
             MessageWarning(Title("journalctl unavailable"), batch.error)
-            if batch is not None and batch.error is not None
+            if batch.error is not None
             else None,
             pre(
                 *(
@@ -1072,18 +1050,14 @@ class JournalPanel(Component[NoChildren, JournalPanelAttrs]):
                 classes=["code-block"],
                 sse_swap="line",
                 hx_swap="beforeend",
-            )
-            if batch is not None
-            else None,
+            ),
             id="journal-panel",
             classes=["small"],
             sse_connect=(
                 f"/pipelines/{pid}/logs/events{_qs(cursor=batch.cursor)}"
-                if live and batch is not None
+                if live
                 else None
             ),
-            sse_close="done" if live else None,
-            hx_swap_oob="outerHTML" if self.attrs.get("oob") else None,
         )
 
 
@@ -1094,7 +1068,6 @@ class StatusUpdateAttrs(Attrs):
     detail: NotRequired[RunDetailView | None]
     pipelines: tuple[PipelineView, ...]
     action_error: NotRequired[str | None]
-    sse_warning: NotRequired[str | None]
     reset_step_logs: NotRequired[bool]
     update_header: NotRequired[bool]
     inner: NotRequired[bool]
@@ -1118,7 +1091,6 @@ class StatusUpdate(Component[NoChildren, StatusUpdateAttrs]):
                 systemd_error=units.error,
                 run_id=run_id,
                 action_error=self.attrs.get("action_error"),
-                sse_warning=self.attrs.get("sse_warning"),
                 inner=bool(self.attrs.get("inner")),
             ),
             TopologyPanel(

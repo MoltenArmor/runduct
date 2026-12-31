@@ -2,12 +2,13 @@
 #
 # Serves a single pipelines directory, talks to system-level systemd/journald,
 # and reads per-step stdout/stderr logs read-only. Receives its listening socket
-# on fd 3 from runduct-web.socket (swap uvicorn for any fd3-capable ASGI server,
-# e.g. hypercorn -b fd://3, without touching application code).
+# on fd 3 from runduct-web.socket (swap hypercorn for any fd3-capable ASGI server,
+# e.g. uvicorn --factory ... --fd 3, without touching application code; pass
+# --certfile / --keyfile to enable TLS + HTTP/2 multiplexing for SSE).
 #
 # Usage:
 #   cp systemd/runduct-web.socket systemd/runduct-web.service /etc/systemd/system/
-#   # Edit /<path-to>/uvicorn, /<path-to>/runduct, and /<path-to>/pipelines
+#   # Edit /<path-to>/hypercorn, /<path-to>/runduct, and /<path-to>/pipelines
 #   systemctl daemon-reload
 #   systemctl enable --now runduct-web.socket
 
@@ -19,7 +20,7 @@ ConditionPathIsDirectory=/<path-to>/pipelines
 
 [Service]
 Type=exec
-ExecStart=/<path-to>/uvicorn --factory runduct_web.app:AppFactory.create_web --fd 3 --timeout-graceful-shutdown 3
+ExecStart=/<path-to>/hypercorn --bind fd://3 --graceful-timeout 3 runduct_web.app:AppFactory.create_web()
 Environment=PYTHONUNBUFFERED=1
 Environment=RUNDUCT_PIPELINES_DIR=/<path-to>/pipelines
 Environment=RUNDUCT_BIN=/<path-to>/runduct

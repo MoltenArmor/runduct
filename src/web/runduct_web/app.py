@@ -11,7 +11,7 @@ from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast, final
+from typing import cast
 from urllib.parse import parse_qs
 
 from ludic.catalog.messages import MessageDanger, Title
@@ -170,31 +170,6 @@ def _parse_optional_str(body: Mapping[str, object], key: str) -> str | None:
     return strip_or_none(val)
 
 
-@final
-class _SseQuota:
-    """Per-process server-side concurrency cap shared across all SSE streams."""
-
-    def __init__(self, limit: int) -> None:
-        self._limit = limit
-        self._active = 0
-
-    def try_acquire(self) -> bool:
-        if self._active >= self._limit:
-            return False
-        self._active += 1
-        return True
-
-    def release(self) -> None:
-        if self._active > 0:
-            self._active -= 1
-
-    def warning_message(self) -> str:
-        return (
-            f"Live stream limit reached ({self._limit} active connections). "
-            "Close another tab or panel and click Refresh to resume."
-        )
-
-
 @dataclass(frozen=True, slots=True)
 class _WebViews:
     cfg: WebConfig
@@ -293,7 +268,6 @@ class _WebViews:
         run_id: str | None = None,
         select_latest: bool = False,
         action_error: str | None = None,
-        sse_warning: str | None = None,
         reset_step_logs: bool = False,
         inner: bool = False,
     ) -> StatusUpdate:
@@ -304,7 +278,6 @@ class _WebViews:
             detail=detail,
             pipelines=pipelines,
             action_error=action_error,
-            sse_warning=sse_warning,
             reset_step_logs=reset_step_logs,
             update_header=(
                 select_latest
@@ -321,7 +294,6 @@ class _WebViews:
         run_id: str | None = None,
         select_latest: bool = False,
         action_error: str | None = None,
-        sse_warning: str | None = None,
         reset_step_logs: bool = False,
         inner: bool = False,
     ) -> StatusUpdate:
@@ -340,7 +312,6 @@ class _WebViews:
             run_id=run_id,
             select_latest=select_latest,
             action_error=action_error,
-            sse_warning=sse_warning,
             reset_step_logs=reset_step_logs,
             inner=inner,
         )
@@ -526,18 +497,6 @@ class AppFactory:
                 auth = _parse_basic_auth(cred.read_text(encoding="utf-8"))
             del auth_file, auth_env
 
-        max_sse = 5
-        if (raw_max_sse := _getenv_safe("RUNDUCT_WEB_MAX_SSE")) is not None:
-            try:
-                max_sse = int(raw_max_sse)
-            except ValueError as exc:
-                raise ValueError(
-                    f"RUNDUCT_WEB_MAX_SSE must be a positive integer: {raw_max_sse!r}"
-                ) from exc
-            if max_sse < 1:
-                raise ValueError(f"RUNDUCT_WEB_MAX_SSE must be >= 1, got {max_sse}")
-        del raw_max_sse
-
         return WebConfig(
             pipelines_dir=pipelines_dir,
             runduct_bin=(
@@ -551,7 +510,6 @@ class AppFactory:
             .expanduser()
             .resolve(),
             auth=auth,
-            max_sse_connections=max_sse,
         )
 
     @staticmethod
@@ -559,7 +517,7 @@ class AppFactory:
         """ASGI factory for the stateless HTMX WebUI (optional Basic Auth)."""
         cfg = AppFactory._load_config(with_auth=True) if cfg is None else cfg
         runduct = Runduct(cfg)
-        app, views, sse_quota = (
+        app, views = (
             LudicApp(
                 lifespan=AppFactory._make_lifespan(runduct),
                 middleware=(
@@ -569,7 +527,6 @@ class AppFactory:
                 ),
             ),
             _WebViews(cfg, runduct),
-            _SseQuota(cfg.max_sse_connections),
         )
 
         @app.get("/")
@@ -669,51 +626,33 @@ class AppFactory:
             request: Request,
             pipeline_id: str,
         ) -> EventSourceResponse | _ErrorResponse:
-            pipelines, pipeline = await views.fetch_pipeline(pipeline_id)
+            _, pipeline = await views.fetch_pipeline(pipeline_id)
             if pipeline is None:
                 return _not_found(f"Unknown pipeline: {pipeline_id}")
 
             run_id = _get_query_param(request, "run_id")
 
             async def stream() -> AsyncGenerator[ServerSentEvent, None]:
-                if not sse_quota.try_acquire():
+                async for (
+                    cur_pipelines,
+                    cur_pipeline,
+                    units,
+                    runs,
+                    detail,
+                ) in poll_status(views, pipeline_id, run_id=run_id):
                     yield ServerSentEvent(
-                        data=(
-                            await views.build_status_update(
-                                pipelines,
-                                pipeline,
-                                run_id=run_id,
-                                sse_warning=sse_quota.warning_message(),
-                                inner=True,
-                            )
+                        data=views.render_status_update(
+                            cur_pipelines,
+                            cur_pipeline,
+                            units,
+                            runs,
+                            detail,
+                            run_id=run_id,
+                            inner=True,
                         ).to_html(),
                         event="status",
                     )
-                    yield ServerSentEvent(data="", event="done")
-                    return
-                try:
-                    async for (
-                        cur_pipelines,
-                        cur_pipeline,
-                        units,
-                        runs,
-                        detail,
-                    ) in poll_status(views, pipeline_id, run_id=run_id):
-                        yield ServerSentEvent(
-                            data=views.render_status_update(
-                                cur_pipelines,
-                                cur_pipeline,
-                                units,
-                                runs,
-                                detail,
-                                run_id=run_id,
-                                inner=True,
-                            ).to_html(),
-                            event="status",
-                        )
-                    yield ServerSentEvent(data="", event="done")
-                finally:
-                    sse_quota.release()
+                yield ServerSentEvent(data="", event="done")
 
             return EventSourceResponse(stream(), cleanup_timeout=2.0)
 
@@ -882,46 +821,30 @@ class AppFactory:
                 return _not_found(f"Run {run_id!r} not found for {pipeline.id}")
 
             async def stream() -> AsyncGenerator[ServerSentEvent, None]:
-                if not sse_quota.try_acquire():
-                    yield ServerSentEvent(
-                        data=StepLogsPanel(
-                            pipeline_id=pipeline.id,
-                            run_id=detail.run.run_id,
-                            step_logs=views.read_detail_logs(detail, step),
-                            sse_warning=sse_quota.warning_message(),
-                            inner=True,
-                        ).to_html(),
-                        event="logs",
-                    )
-                    yield ServerSentEvent(data="", event="done")
-                    return
-                try:
-                    with PathWatcher() as watcher:
-                        cur_detail: RunDetailView | None = detail
-                        while cur_detail is not None:
-                            logs = views.read_detail_logs(cur_detail, step)
-                            yield ServerSentEvent(
-                                data=StepLogsPanel(
-                                    pipeline_id=pipeline.id,
-                                    run_id=cur_detail.run.run_id,
-                                    step_logs=logs,
-                                    inner=True,
-                                ).to_html(),
-                                event="logs",
+                with PathWatcher() as watcher:
+                    cur_detail: RunDetailView | None = detail
+                    while cur_detail is not None:
+                        logs = views.read_detail_logs(cur_detail, step)
+                        yield ServerSentEvent(
+                            data=StepLogsPanel(
+                                pipeline_id=pipeline.id,
+                                run_id=cur_detail.run.run_id,
+                                step_logs=logs,
+                                inner=True,
+                            ).to_html(),
+                            event="logs",
+                        )
+                        if logs.status != StepStatus.RUNNING:
+                            break
+                        watcher.sync(
+                            (
+                                cur_detail.run.run_dir,
+                                cur_detail.run.run_dir / "logs",
                             )
-                            if logs.status != StepStatus.RUNNING:
-                                break
-                            watcher.sync(
-                                (
-                                    cur_detail.run.run_dir,
-                                    cur_detail.run.run_dir / "logs",
-                                )
-                            )
-                            _ = await watcher.wait(debounce=0.15, timeout=2.0)
-                            cur_detail = await runduct.fetch_run(pipeline.id, run_id)
-                    yield ServerSentEvent(data="", event="done")
-                finally:
-                    sse_quota.release()
+                        )
+                        _ = await watcher.wait(debounce=0.15, timeout=2.0)
+                        cur_detail = await runduct.fetch_run(pipeline.id, run_id)
+                yield ServerSentEvent(data="", event="done")
 
             return EventSourceResponse(stream(), cleanup_timeout=2.0)
 
@@ -967,33 +890,18 @@ class AppFactory:
             ) or _get_query_param(request, "cursor")
 
             async def stream() -> AsyncGenerator[ServerSentEvent, None]:
-                if not sse_quota.try_acquire():
+                clear_empty = cursor is None
+                async for entry in Systemd.stream_journal(
+                    pipeline.journal_units, cursor=cursor
+                ):
                     yield ServerSentEvent(
-                        data=JournalPanel(
-                            pipeline_id=pipeline.id,
-                            batch=await Systemd.fetch_journal(pipeline.journal_units),
-                            sse_warning=sse_quota.warning_message(),
-                            oob=True,
+                        data=JournalLine(
+                            entry=entry, clear_empty=clear_empty
                         ).to_html(),
                         event="line",
+                        id=entry.cursor,
                     )
-                    yield ServerSentEvent(data="", event="done")
-                    return
-                try:
-                    clear_empty = cursor is None
-                    async for entry in Systemd.stream_journal(
-                        pipeline.journal_units, cursor=cursor
-                    ):
-                        yield ServerSentEvent(
-                            data=JournalLine(
-                                entry=entry, clear_empty=clear_empty
-                            ).to_html(),
-                            event="line",
-                            id=entry.cursor,
-                        )
-                        clear_empty = False
-                finally:
-                    sse_quota.release()
+                    clear_empty = False
 
             return EventSourceResponse(stream(), cleanup_timeout=2.0)
 

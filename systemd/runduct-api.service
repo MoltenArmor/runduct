@@ -5,7 +5,7 @@
 #
 # Usage:
 #   cp systemd/runduct-api.socket systemd/runduct-api.service /etc/systemd/system/
-#   # Edit /<path-to>/uvicorn, /<path-to>/runduct, and /<path-to>/pipelines
+#   # Edit /<path-to>/hypercorn, /<path-to>/runduct, and /<path-to>/pipelines
 #   systemctl daemon-reload
 #   systemctl enable --now runduct-api.socket
 
@@ -17,7 +17,7 @@ ConditionPathIsDirectory=/<path-to>/pipelines
 
 [Service]
 Type=exec
-ExecStart=/<path-to>/uvicorn --factory runduct_web.app:AppFactory.create_api --fd 3
+ExecStart=/<path-to>/hypercorn --bind fd://3 --graceful-timeout 3 runduct_web.app:AppFactory.create_api()
 Environment=PYTHONUNBUFFERED=1
 Environment=RUNDUCT_PIPELINES_DIR=/<path-to>/pipelines
 Environment=RUNDUCT_BIN=/<path-to>/runduct

@@ -135,7 +135,6 @@ class WebConfig:
     runduct_bin: str = "runduct"
     state_base: Path = Path("/var/lib/runduct")
     auth: tuple[str, str] | None = field(default=None, repr=False)
-    max_sse_connections: int = 5
 
 
 @dataclass(frozen=True, slots=True)

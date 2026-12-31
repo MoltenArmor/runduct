@@ -318,14 +318,14 @@ Exposes two zero-arg ASGI factories (`runduct_web.app:AppFactory.create_web` for
 pip install -e ./src/web
 cp systemd/runduct-web.{socket,service} systemd/runduct-api.{socket,service} /etc/systemd/system/
 cp -a systemd/runduct-run-.service.d systemd/runduct-run-stream-.service.d /etc/systemd/system/
-# Edit /<path-to>/uvicorn, /<path-to>/runduct, /<path-to>/pipelines
+# Edit /<path-to>/hypercorn, /<path-to>/runduct, /<path-to>/pipelines
 systemctl daemon-reload
 systemctl enable --now runduct-web.socket runduct-api.socket
 ```
 
 - **Native systemd socket activation (fd 3)**:
-  - `runduct-web.socket` + `runduct-web.service`: TCP WebUI (optional HTTP Basic Auth), activated on first connection via `--fd 3`.
-  - `runduct-api.socket` + `runduct-api.service`: UDS REST API (`/run/runduct-api/api.sock`, `AF_UNIX`-only, unauthenticated), activated on first connection via `--fd 3`.
+  - `runduct-web.socket` + `runduct-web.service`: TCP WebUI (optional HTTP Basic Auth, TLS + HTTP/2 via `hypercorn --bind fd://3`), activated on first connection.
+  - `runduct-api.socket` + `runduct-api.service`: UDS REST API (`/run/runduct-api/api.sock`, `AF_UNIX`-only, unauthenticated), activated on first connection via `--bind fd://3`.
   - Socket binding, permissions, cleanup (`RemoveOnStop=yes`), and process lifecycle live entirely in PID 1.
 - **State visibility**:
   - Reads systemd-managed state (`RUNDUCT_STATE=/var/lib/runduct/<id>` via `CAP_DAC_READ_SEARCH`).

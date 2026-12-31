@@ -9,8 +9,16 @@ python3 -m pip --python /opt/runduct/.venv/bin/python3 install \
     "$SRCDIR/src/web"
 
 mkdir -p \
-    "$DESTDIR/opt/runduct" \
+    "$DESTDIR/opt/runduct/tls" \
     "$DESTDIR/pipelines" \
     "$DESTDIR/var/lib/runduct" \
     "$DESTDIR/var/cache/runduct"
 mv /opt/runduct/.venv "$DESTDIR/opt/runduct/.venv"
+
+openssl req -x509 -newkey ed25519 -noenc \
+    -days 3650 \
+    -subj "/CN=runduct" \
+    -addext "subjectAltName=DNS:localhost,DNS:*.local,IP:127.0.0.1" \
+    -keyout "$DESTDIR/opt/runduct/tls/key.pem" \
+    -out "$DESTDIR/opt/runduct/tls/cert.pem"
+chmod 600 "$DESTDIR/opt/runduct/tls/key.pem"
