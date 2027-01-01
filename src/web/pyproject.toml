@@ -10,7 +10,7 @@ requires-python = ">=3.14"
 dependencies = [
     "hypercorn>=0.17",
     "inotify>=0.2.10",
-    "ludic[full]>=1.6.0",
+    "ludic[full]>=1.6.1",
     "sse-starlette>=3.3.0",
 ]
 
