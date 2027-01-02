@@ -133,16 +133,17 @@ class AsyncSidecar:
                 if not isinstance(loaded := cast(object, json.loads(raw)), dict):
                     raise TypeError("Sidecar response must be a JSON object")
                 resp = cast(dict[str, JSON], loaded)
-                if not isinstance(resp_id := resp.get("id"), int):
+                if not isinstance(resp_id := resp.get("id"), int) or isinstance(
+                    resp_id, bool
+                ):
                     raise TypeError(f"Invalid sidecar response id: {resp_id!r}")
                 if (fut := self._pending.pop(resp_id, None)) is None or fut.done():
                     continue
-                if "error" in resp:
-                    fut.set_exception(
-                        SidecarError(str(resp["error"]), resp.get("parameters"))
-                    )
+                params = p if (p := resp.get("parameters")) is not None else {}
+                if (err_name := resp.get("error")) is not None:
+                    fut.set_exception(SidecarError(str(err_name), params))
                 else:
-                    fut.set_result(resp["parameters"])
+                    fut.set_result(params)
         except Exception as exc:  # noqa: BLE001
             err = exc
         finally:
@@ -171,7 +172,11 @@ class AsyncSidecar:
                     if self._closed:
                         raise RuntimeError("Sidecar is closed")
                     if (proc := self._proc) is None or self._err is not None:
-                        raise self._err or RuntimeError("Sidecar exited unexpectedly")
+                        raise (
+                            self._err
+                            if self._err is not None
+                            else RuntimeError("Sidecar exited unexpectedly")
+                        )
                     if proc.stdin is None:
                         raise RuntimeError("Failed to open sidecar stdin")
                     self._pending[id_] = fut
@@ -179,7 +184,19 @@ class AsyncSidecar:
                         proc.stdin.write(
                             (
                                 json.dumps(
-                                    {"id": id_, "method": method, "parameters": params}
+                                    {
+                                        "id": id_,
+                                        "method": method,
+                                        "parameters": payload,
+                                    }
+                                    if (
+                                        payload := {
+                                            k: v
+                                            for k, v in params.items()
+                                            if v is not None
+                                        }
+                                    )
+                                    else {"id": id_, "method": method}
                                 )
                                 + "\n"
                             ).encode("utf-8")

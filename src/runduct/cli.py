@@ -219,16 +219,19 @@ def _run_sidecar() -> None:
     def handle(req: Mapping[str, JSON]) -> None:
         try:
             match req.get("method"), req.get("parameters"):
-                case str(method), dict() | None as params if method:
+                case str(method), dict() | None as raw if method:
                     if (fn := handlers.get(method)) is None:
                         resp: dict[str, JSON] = {
                             "error": "MethodNotFound",
                             "parameters": {"method": method},
                         }
                     else:
-                        resp = {
-                            "parameters": fn(**(params if params is not None else {}))
-                        }
+                        params = (
+                            {k: v for k, v in raw.items() if v is not None}
+                            if raw is not None
+                            else {}
+                        )
+                        resp = {"parameters": fn(**params)}
                 case str(method), _ if method:
                     resp = {
                         "error": "InvalidParameter",
